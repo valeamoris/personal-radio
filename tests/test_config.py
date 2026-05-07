@@ -26,6 +26,30 @@ class TestTTSConfig:
         assert c.voice_type == "BV701_streaming"
         assert c.base_url == "https://openspeech.bytedance.com/api/v1/tts"
 
+    def test_resource_id_defaults_empty(self):
+        c = TTSConfig(app_id="a", access_token="t")
+        assert c.resource_id == ""
+
+    def test_custom_resource_id(self):
+        c = TTSConfig(app_id="a", access_token="t", resource_id="seed-tts-2.0")
+        assert c.resource_id == "seed-tts-2.0"
+
+
+class TestTTSOptions:
+    def test_defaults(self):
+        from personal_radio.config import TTSOptions
+        o = TTSOptions()
+        assert o.text_type == "plain"
+        assert o.emotion == ""
+        assert o.emotion_scale == 0
+        assert o.speech_rate == 0
+
+    def test_custom_emotion(self):
+        from personal_radio.config import TTSOptions
+        o = TTSOptions(emotion="happy", emotion_scale=4)
+        assert o.emotion == "happy"
+        assert o.emotion_scale == 4
+
 
 class TestDJConfig:
     def test_defaults(self):
