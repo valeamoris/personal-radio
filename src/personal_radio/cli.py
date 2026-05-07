@@ -184,14 +184,21 @@ def morning(
         raise typer.Exit(code=1)
 
     print()
-    print(f"🎧 开始播放 — 共 {len(resolved)} 首歌")
+    print("🔗 正在获取播放链接...")
+    playable = _resolve_play_urls(config.qqmusic.cookie, resolved)
+    if not playable:
+        print("❌ 没有可播放的歌曲。请稍后重试。")
+        raise typer.Exit(code=1)
+
+    print()
+    print(f"🎧 开始播放 — 共 {len(playable)} 首歌")
 
     player = Player()
     player.start()
 
-    _run_show(player, config, greeting, resolved, closing)
+    _run_show(player, config, greeting, playable, closing)
 
-    diary_lines = "\n".join(f"  - {s['_qqmusic_title']} — {s['_qqmusic_artist']}" for s in resolved)
+    diary_lines = "\n".join(f"  - {s['_qqmusic_title']} — {s['_qqmusic_artist']}" for s in playable)
     diary_entry = (
         f"📅 {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
         f"{greeting}\n\n"
