@@ -123,12 +123,35 @@ def _extract_json(text: str) -> str:
 
 
 def _repair_json_strings(text: str) -> str:
-    """Escape literal newlines inside JSON string values."""
-    return re.sub(
-        r'(?<=[^\\"])"(?:[^"\\]|\\.)*"',
-        lambda m: m.group(0).replace("\n", "\\n"),
-        text,
-    )
+    """Fix common JSON failures in LLM output — unescaped newlines and quotes inside string values."""
+    result = []
+    in_string = False
+    escape_next = False
+    for ch in text:
+        if escape_next:
+            result.append(ch)
+            escape_next = False
+            continue
+        if ch == "\\":
+            result.append(ch)
+            escape_next = True
+            continue
+        if ch == '"' and not escape_next:
+            in_string = not in_string
+            result.append(ch)
+            continue
+        if in_string:
+            if ch == "\n":
+                result.append("\\n")
+            elif ch == "\r":
+                result.append("\\r")
+            elif ch == "\t":
+                result.append("\\t")
+            else:
+                result.append(ch)
+        else:
+            result.append(ch)
+    return "".join(result)
 
 
 def _parse_llm_output(raw_text: str) -> dict:
