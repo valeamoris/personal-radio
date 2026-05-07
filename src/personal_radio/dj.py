@@ -123,7 +123,12 @@ def _extract_json(text: str) -> str:
 
 
 def _repair_json_strings(text: str) -> str:
-    """Fix common JSON failures in LLM output — unescaped newlines and quotes inside string values."""
+    """Fix JSON failures in LLM output."""
+    # Normalize curly/smart quotes to straight quotes (common in Chinese text)
+    text = text.replace("“", '"').replace("”", '"')  # " "
+    text = text.replace("‘", "'").replace("’", "'")  # ' '
+    text = text.replace("＂", '"')   # fullwidth quotation mark
+
     result = []
     in_string = False
     escape_next = False
@@ -132,7 +137,7 @@ def _repair_json_strings(text: str) -> str:
             result.append(ch)
             escape_next = False
             continue
-        if ch == "\\":
+        if ch == "\\" and not escape_next:
             result.append(ch)
             escape_next = True
             continue
@@ -155,18 +160,64 @@ def _repair_json_strings(text: str) -> str:
 
 
 def _parse_llm_output(raw_text: str) -> dict:
-    """Parse LLM JSON output, handling common formatting errors."""
+    """Parse LLM JSON output, using increasingly aggressive repair."""
     json_str = _extract_json(raw_text)
-    try:
-        return json.loads(json_str)
-    except json.JSONDecodeError:
-        pass
-    try:
-        repaired = _repair_json_strings(json_str)
-        return json.loads(repaired)
-    except json.JSONDecodeError as e:
-        logger.error("JSON parse failed after repair", error=str(e))
-        raise RuntimeError("LLM 返回了无效的 JSON。请重新运行 radio morning。")
+
+    strategies = [
+        lambda s: json.loads(s),
+        lambda s: json.loads(_repair_json_strings(s)),
+        _parse_aggressive,
+    ]
+    last_exc = None
+    for strategy in strategies:
+        try:
+            return strategy(json_str)
+        except (json.JSONDecodeError, RuntimeError) as e:
+            last_exc = e
+    raise RuntimeError(
+        f"LLM 返回了无效的 JSON（已尝试全部3种解析策略）。"
+        f"请重新运行 radio morning。"
+    ) from last_exc
+
+
+_JSON_FIELD_RX = re.compile(
+    r'"(opening_greeting|closing_words|title|artist|intro_script|outro_script)"\s*:\s*"([^"]*)"',
+    re.DOTALL,
+)
+
+
+def _parse_aggressive(text: str) -> dict:
+    """Last-resort JSON extraction: regex each field's value."""
+    fields: dict[str, str | list] = {}
+    for m in _JSON_FIELD_RX.finditer(text):
+        key = m.group(1)
+        value = m.group(2)
+        value = value.replace("\\n", "\n").replace("\\r", "").replace("\\t", "\t")
+        if key in ("opening_greeting", "closing_words"):
+            fields[key] = value
+
+    # Extract songs via a separate regex
+    song_blocks = re.split(r'\}\s*,\s*\{', text.split('"songs"')[1].split('"closing_words"')[0] if '"songs"' in text and '"closing_words"' in text else text)
+    songs = []
+    for block in song_blocks:
+        title_m = re.search(r'"title"\s*:\s*"([^"]*)"', block)
+        artist_m = re.search(r'"artist"\s*:\s*"([^"]*)"', block)
+        intro_m = re.search(r'"intro_script"\s*:\s*"([^"]*)"', block)
+        outro_m = re.search(r'"outro_script"\s*:\s*"([^"]*)"', block)
+        if title_m and artist_m:
+            songs.append({
+                "title": title_m.group(1),
+                "artist": artist_m.group(1),
+                "intro_script": (intro_m.group(1) if intro_m else "").replace("\\n", "\n"),
+                "outro_script": (outro_m.group(1) if outro_m else "").replace("\\n", "\n"),
+            })
+
+    fields["songs"] = songs
+    if "opening_greeting" not in fields or not fields["songs"]:
+        raise RuntimeError("Could not extract valid script from JSON")
+    if "closing_words" not in fields:
+        fields["closing_words"] = ""
+    return fields
 
 
 GENERATOR_DONE = object()
