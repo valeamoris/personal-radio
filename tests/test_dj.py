@@ -161,6 +161,10 @@ class TestBuildSystemPrompt:
         prompt = _build_system_prompt(config, {}, [], vibe="今天心情不好")
         assert "今天心情不好" in prompt
 
+    def test_includes_emotion_guidance(self, config):
+        prompt = _build_system_prompt(config, {}, [])
+        assert "emotion" in prompt.lower()
+
 
 class TestGenerateScriptStreaming:
     @pytest.fixture

@@ -4,7 +4,7 @@ from datetime import datetime
 import structlog
 import typer
 
-from personal_radio.config import AppConfig
+from personal_radio.config import AppConfig, TTSOptions
 from personal_radio.dj import generate_script_streaming, GENERATOR_DONE
 from personal_radio.memory import (
     get_conn,
@@ -31,7 +31,7 @@ app = typer.Typer(
 logger = structlog.get_logger()
 
 
-def _tts(text: str, config: AppConfig) -> str | None:
+def _tts(text: str, config: AppConfig, options: TTSOptions | None = None) -> str | None:
     """Synthesize TTS, return file path or None on failure."""
     try:
         return str(synthesize_to_file(
@@ -40,9 +40,24 @@ def _tts(text: str, config: AppConfig) -> str | None:
             config.tts.access_token,
             config.tts.voice_type,
             config.tts.base_url,
+            resource_id=config.tts.resource_id,
+            options=options,
         ))
     except TTSError:
         return None
+
+
+def _song_dict(s: dict, title_k: str = "_qqmusic_title", artist_k: str = "_qqmusic_artist") -> dict:
+    """Build a Song-compatible dict from a resolved song record, preserving TTS fields."""
+    return {
+        "title": s[title_k],
+        "artist": s[artist_k],
+        "intro_script": s.get("intro_script", ""),
+        "intro_emotion": s.get("intro_emotion", ""),
+        "intro_emotion_scale": s.get("intro_emotion_scale", 0),
+        "intro_context_text": s.get("intro_context_text", ""),
+        "outro_script": s.get("outro_script", ""),
+    }
 
 
 def _resolve_songs(
@@ -91,38 +106,76 @@ def _resolve_play_urls(
     return playable
 
 
-def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict], closing: str, conn, session_id: str):
-    """Play the radio show: greeting → songs with intros/outros → closing."""
-    path = _tts(greeting, config)
-    if path:
-        player.play_tts(path)
+def _make_opts(emotion, scale, context_text):
+    """Build TTSOptions if any TTS control field is set."""
+    if emotion or context_text:
+        texts = [context_text] if context_text else None
+        return TTSOptions(emotion=emotion, emotion_scale=scale, context_texts=texts)
+    return None
+
+
+def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict], closing: str, conn, session_id: str, opening_emotion: str = "", opening_emotion_scale: int = 0, opening_context_text: str = ""):
+    """Play the radio show: greeting → songs with intros/outros → closing.
+
+    All TTS is pre-generated before playback starts, avoiding pauses during the show.
+    """
+
+    # ── Pre-generate all TTS ──
+    greet_opts = _make_opts(opening_emotion, opening_emotion_scale, opening_context_text)
+    tts_queue: list[dict] = []
+    total = 1 + len(songs) + (1 if closing else 0)
+    print(f"\n🎙️  预生成语音 ({total} 段)...")
+
+    path = _tts(greeting, config, options=greet_opts)
+    tts_queue.append({"type": "greeting", "path": path})
+    print(f"  ✅ 开场 — {greeting[:30]}...")
 
     for i, song in enumerate(songs):
-        print(f"\n▶️  [{i+1}/{len(songs)}] {song['_qqmusic_title']} — {song['_qqmusic_artist']}")
-
         intro = song.get("intro_script", "")
         if intro:
-            path = _tts(intro, config)
-            if path:
-                player.segue(path, song["_play_url"])
-            else:
-                player.play_song(song["_play_url"])
+            intro_opts = _make_opts(
+                song.get("intro_emotion", ""),
+                song.get("intro_emotion_scale", 0),
+                song.get("intro_context_text", ""),
+            )
+            path = _tts(intro, config, options=intro_opts)
         else:
-            player.play_song(song["_play_url"])
-
-        log_listen(conn, song["_qqmusic_title"], song["_qqmusic_artist"],
-                   song.get("_qqmusic_id", ""), LISTEN_ACTION_PLAYED, session_id)
-
-        outro = song.get("outro_script", "")
-        if outro:
-            path = _tts(outro, config)
-            if path:
-                player.play_tts(path)
+            path = None
+        tts_queue.append({"type": "intro", "path": path, "song": song})
+        label = "✅" if path else "⏭️"
+        print(f"  {label} 介绍 {i+1}/{len(songs)} — {song.get('intro_script', '')[:30]}...")
 
     if closing:
         path = _tts(closing, config)
-        if path:
-            player.play_tts(path)
+        tts_queue.append({"type": "closing", "path": path})
+        print(f"  ✅ 结尾 — {closing[:30]}...")
+
+    print()
+
+    # ── Play ──
+    for item in tts_queue:
+        if item["type"] == "greeting":
+            if item["path"]:
+                player.play_tts(item["path"])
+
+        elif item["type"] == "intro":
+            song = item["song"]
+            print(f"\n▶️  {song['_qqmusic_title']} — {song['_qqmusic_artist']}")
+            if item["path"]:
+                player.play_with_intro(item["path"], song["_play_url"])
+            else:
+                player.play_song(song["_play_url"])
+            log_listen(conn, song["_qqmusic_title"], song["_qqmusic_artist"],
+                       song.get("_qqmusic_id", ""), LISTEN_ACTION_PLAYED, session_id)
+            outro = song.get("outro_script", "")
+            if outro:
+                path = _tts(outro, config)
+                if path:
+                    player.play_tts(path)
+
+        elif item["type"] == "closing":
+            if item["path"]:
+                player.play_tts(item["path"])
 
 
 @app.command()
@@ -218,11 +271,10 @@ def morning(
         # Save after search stage
         RadioScript(
             opening_greeting=greeting,
-            songs=[dict(
-                title=s["_qqmusic_title"], artist=s["_qqmusic_artist"],
-                intro_script=s.get("intro_script", ""),
-                outro_script=s.get("outro_script", ""),
-            ) for s in resolved],
+            opening_emotion=script.opening_emotion,
+            opening_emotion_scale=script.opening_emotion_scale,
+            opening_context_text=script.opening_context_text,
+            songs=[_song_dict(s) for s in resolved],
             closing_words=closing,
         ).to_showfile("search")
     else:
@@ -238,6 +290,9 @@ def morning(
             resolved = [dict(
                 _qqmusic_title=s["title"], _qqmusic_artist=s["artist"],
                 intro_script=s.get("intro_script", ""),
+                intro_emotion=s.get("intro_emotion", ""),
+                intro_emotion_scale=s.get("intro_emotion_scale", 0),
+                intro_context_text=s.get("intro_context_text", ""),
                 outro_script=s.get("outro_script", ""),
             ) for s in script.songs] if script else []
         try:
@@ -251,11 +306,10 @@ def morning(
         # Save after play URL stage
         RadioScript(
             opening_greeting=greeting,
-            songs=[dict(
-                title=s["_qqmusic_title"], artist=s["_qqmusic_artist"],
-                intro_script=s.get("intro_script", ""),
-                outro_script=s.get("outro_script", ""),
-            ) for s in playable],
+            opening_emotion=script.opening_emotion,
+            opening_emotion_scale=script.opening_emotion_scale,
+            opening_context_text=script.opening_context_text,
+            songs=[_song_dict(s) for s in playable],
             closing_words=closing,
         ).to_showfile("playurl")
         # Also save full playable show for instant resume
@@ -297,7 +351,10 @@ def morning(
     player = Player()
     player.start()
 
-    _run_show(player, config, greeting, playable, closing, conn, session_id)
+    _run_show(player, config, greeting, playable, closing, conn, session_id,
+              opening_emotion=script.opening_emotion,
+              opening_emotion_scale=script.opening_emotion_scale,
+              opening_context_text=script.opening_context_text)
 
     if conn:
         diary_lines = "\n".join(

@@ -1,4 +1,5 @@
 """Configuration loader for Personal Radio."""
+from dataclasses import dataclass
 from pathlib import Path
 
 import structlog
@@ -24,8 +25,19 @@ class OpenRouterConfig(BaseModel):
 class TTSConfig(BaseModel):
     app_id: str
     access_token: str
+    resource_id: str = ""
     voice_type: str = "BV701_streaming"
     base_url: str = "https://openspeech.bytedance.com/api/v1/tts"
+    v3_base_url: str = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
+
+
+@dataclass
+class TTSOptions:
+    text_type: str = "plain"
+    emotion: str = ""
+    emotion_scale: int = 0
+    speech_rate: int = 0
+    context_texts: list[str] | None = None
 
 
 class DJShowConfig(BaseModel):

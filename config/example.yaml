@@ -19,9 +19,12 @@ openrouter:
 tts:
   app_id: "YOUR_APP_ID"
   access_token: "YOUR_ACCESS_TOKEN"
-  voice_type: "zh_male_M392_conversation_wvae_bigtts"  # Male, conversational, natural
-  # See all voices at: https://www.volcengine.com/docs/6561/1257544
+  voice_type: "BV701_streaming"  # DJ "擎苍" — male, warm, conversational
+  # See all voices at: https://www.volcengine.com/docs/6561/1108211
   base_url: "https://openspeech.bytedance.com/api/v1/tts"
+  # V3 upgrade — uncomment to enable TTS 2.0 (better quality + emotion control)
+  # resource_id: "seed-tts-2.0"  # TTS 2.0 model, requires access_token as X-Api-Key
+  # v3_base_url: "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
 
 # DJ Personality (customizable)
 dj:
