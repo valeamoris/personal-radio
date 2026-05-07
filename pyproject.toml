@@ -1,0 +1,36 @@
+[project]
+name = "personal-radio"
+version = "0.1.0"
+description = "An AI-hosted personal music radio station"
+authors = [
+    {name = "valeamoris"}
+]
+requires-python = "^3.11"
+dependencies = [
+    "typer (>=0.25.1,<0.26.0)",
+    "anthropic (>=0.99.0,<0.100.0)",
+    "pyyaml (>=6.0.3,<7.0.0)",
+    "pydantic (>=2.13.3,<3.0.0)",
+    "structlog (>=25.5.0,<26.0.0)",
+    "requests (>=2.32.0,<3.0.0)",
+    "openai (>=2.34.0,<3.0.0)"
+]
+
+
+[tool.poetry.scripts]
+radio = "personal_radio.cli:main"
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[dependency-groups]
+dev = [
+    "pytest (>=9.0.3,<10.0.0)",
+    "pytest-mock (>=3.15.1,<4.0.0)",
+    "pytest-cov (>=7.1.0,<8.0.0)"
+]

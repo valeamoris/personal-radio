@@ -1,0 +1,42 @@
+# Personal Radio Configuration
+# Copy this file to config.yaml and fill in your credentials
+
+# QQ Music API (required)
+qqmusic:
+  cookie: "YOUR_QQMUSIC_COOKIE_HERE"
+
+# LLM via OpenRouter (required)
+# Get key at https://openrouter.ai/keys
+# Models: anthropic/claude-sonnet-4, anthropic/claude-opus-4
+openrouter:
+  api_key: "YOUR_OPENROUTER_API_KEY"
+  model: "anthropic/claude-sonnet-4"  # Sonnet sufficient, balanced cost/quality
+
+# 豆包 TTS API (required)
+# Sign up at https://console.volcengine.com/speech/app
+# Create an app → get App ID and Access Token
+# Free tier: 50K tokens/month for testing
+tts:
+  app_id: "YOUR_APP_ID"
+  access_token: "YOUR_ACCESS_TOKEN"
+  voice_type: "zh_male_M392_conversation_wvae_bigtts"  # Male, conversational, natural
+  # See all voices at: https://www.volcengine.com/docs/6561/1257544
+  base_url: "https://openspeech.bytedance.com/api/v1/tts"
+
+# DJ Personality (customizable)
+dj:
+  name: "老周"
+  persona: |
+    你是一个资深的音乐爱好者，听了二十多年音乐。你的名字叫{name}。
+    你温暖、博学但不卖弄，推荐音乐时带着真诚的热情。
+    你对各种流派都有涉猎——从古典到爵士、从摇滚到电子、从民谣到嘻哈。
+    你能随口说出每首歌背后的故事：录音花絮、乐手八卦、创作背景、文化影响。
+    你有一种自然的说话方式——像一个老朋友在聊天，不是播报员在念稿。
+    你的品味是经过时间打磨的，你有自己的音乐立场，不会推荐你觉得不好的歌。
+
+  # Radio show constraints
+  show:
+    intro_max_chars: 200   # Max characters per song intro (≈60 seconds spoken)
+    outro_max_chars: 100   # Max characters per song outro (≈30 seconds spoken)
+    songs_per_show: 7      # Number of songs in a standard show
+    language: "zh-CN"      # DJ speaks Chinese

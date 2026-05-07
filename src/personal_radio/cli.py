@@ -1,0 +1,275 @@
+"""CLI entry point — typer-based command interface."""
+import concurrent.futures
+from datetime import datetime
+from typing import Any
+
+import structlog
+import typer
+
+from personal_radio.config import AppConfig
+from personal_radio.dj import generate_script_streaming, GENERATOR_DONE
+from personal_radio.memory import (
+    get_conn,
+    init_db,
+    load_profile,
+    get_recent_listens,
+    get_last_diary_entry,
+    log_listen,
+    save_diary_entry,
+)
+from personal_radio.player import Player
+from personal_radio.qqmusic import search, get_play_url, AuthError, QQMusicError
+from personal_radio.tts import synthesize_to_file, TTSError
+
+app = typer.Typer(
+    name="radio",
+    help="📻 个人 AI 电台 — 你的私人 DJ",
+)
+logger = structlog.get_logger()
+
+
+def _tts(text: str, config: AppConfig) -> str | None:
+    """Synthesize TTS, return file path or None on failure."""
+    try:
+        return str(synthesize_to_file(
+            text,
+            config.tts.app_id,
+            config.tts.access_token,
+            config.tts.voice_type,
+            config.tts.base_url,
+        ))
+    except TTSError:
+        return None
+
+
+def _resolve_songs(
+    cookie: str,
+    songs: list[dict],
+) -> list[dict]:
+    """Resolve LLM song dicts to QQ Music playable tracks via batch search."""
+    resolved: list[dict] = []
+    for song in songs:
+        title = song["title"]
+        artist = song["artist"]
+        results = search(cookie, title, artist, limit=3)
+        if results:
+            r = results[0]
+        else:
+            results = search(cookie, "", artist, limit=5)
+            if results:
+                r = results[0]
+            else:
+                print(f"  ❓ {title} — {artist} (未找到)")
+                continue
+        song["_qqmusic_id"] = r.song_id
+        song["_qqmusic_title"] = r.title
+        song["_qqmusic_artist"] = r.artist
+        resolved.append(song)
+        print(f"  ✅ {r.title} — {r.artist}")
+    return resolved
+
+
+def _resolve_play_urls(
+    cookie: str,
+    resolved: list[dict],
+) -> list[dict]:
+    """Batch-resolve play URLs for all songs in parallel."""
+    playable: list[dict] = []
+    for song in resolved:
+        try:
+            url = get_play_url(cookie, song["_qqmusic_id"])
+        except QQMusicError:
+            url = None
+        if url:
+            song["_play_url"] = url
+            playable.append(song)
+        else:
+            print(f"  ⚠️  {song['_qqmusic_title']} — 无法获取播放链接")
+    return playable
+
+
+def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict], closing: str):
+    """Play the radio show: greeting → songs with intros/outros → closing."""
+    path = _tts(greeting, config)
+    if path:
+        player.play_tts(path)
+
+    for i, song in enumerate(songs):
+        print(f"\n▶️  [{i+1}/{len(songs)}] {song['_qqmusic_title']} — {song['_qqmusic_artist']}")
+
+        intro = song.get("intro_script", "")
+        if intro:
+            path = _tts(intro, config)
+            if path:
+                player.play_tts(path)
+
+        player.play_song(song["_play_url"])
+
+        outro = song.get("outro_script", "")
+        if outro:
+            path = _tts(outro, config)
+            if path:
+                player.play_tts(path)
+
+    if closing:
+        path = _tts(closing, config)
+        if path:
+            player.play_tts(path)
+
+
+@app.command()
+def morning(
+    vibe: str = typer.Option("", "--vibe", "-v", help="今天的心情/状态描述"),
+):
+    """启动晨间电台节目"""
+    print("📻 正在启动个人电台...")
+
+    try:
+        config = AppConfig.load()
+    except FileNotFoundError as e:
+        print(f"❌ {e}")
+        raise typer.Exit(code=1)
+
+    init_db()
+    conn = get_conn()
+    session_id = f"morning-{datetime.now().strftime('%Y%m%d-%H%M')}"
+
+    try:
+        profile = load_profile(conn)
+        recent_listens = get_recent_listens(conn)
+
+        print(f"🎙️  DJ {config.dj.name} 正在为你准备今天的节目...")
+        if vibe:
+            print(f"💭 心情: {vibe}")
+
+        print()
+        print("─" * 58)
+        stream = generate_script_streaming(config, profile, recent_listens, vibe)
+        script_data = None
+        for chunk in stream:
+            if chunk is GENERATOR_DONE:
+                continue
+            if isinstance(chunk, dict):
+                script_data = chunk
+            else:
+                print(chunk, end="", flush=True)
+        print()
+        print("─" * 58)
+        print()
+
+        if script_data is None:
+            print("❌ LLM 返回解析失败。请重新运行。")
+            raise typer.Exit(code=1)
+
+        greeting = script_data["opening_greeting"]
+        songs_raw = script_data["songs"]
+        closing = script_data.get("closing_words", "")
+
+    except AuthError:
+        print("❌ QQ Music Cookie 已过期。请运行: radio cookie-refresh")
+        raise typer.Exit(code=1)
+    except RuntimeError as e:
+        print(f"❌ {e}")
+        raise typer.Exit(code=1)
+
+    print("🔍 正在查找歌曲...")
+    try:
+        resolved = _resolve_songs(config.qqmusic.cookie, songs_raw)
+    except AuthError:
+        print("❌ QQ Music Cookie 已过期。请运行: radio cookie-refresh")
+        raise typer.Exit(code=1)
+
+    if not resolved:
+        print("❌ 没有找到任何可播放的歌曲。请稍后重试。")
+        raise typer.Exit(code=1)
+
+    print()
+    print(f"🎧 开始播放 — 共 {len(resolved)} 首歌")
+
+    player = Player()
+    player.start()
+
+    _run_show(player, config, greeting, resolved, closing)
+
+    diary_lines = "\n".join(f"  - {s['_qqmusic_title']} — {s['_qqmusic_artist']}" for s in resolved)
+    diary_entry = (
+        f"📅 {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
+        f"{greeting}\n\n"
+        f"🎵 播放了 {len(resolved)} 首歌:\n{diary_lines}"
+    )
+    save_diary_entry(conn, diary_entry, session_id)
+
+    player.stop()
+    print(f"\n👋 {closing}")
+    print("\n📝 节目已保存到收听日记 — radio diary 查看")
+    conn.close()
+
+
+@app.command()
+def vibe(
+    text: str = typer.Argument(..., help="描述你的心情或需求"),
+):
+    """根据心情播放定制电台节目"""
+    morning(vibe=text)
+
+
+@app.command()
+def diary():
+    """查看收听日记"""
+    init_db()
+    conn = get_conn()
+    entry = get_last_diary_entry(conn)
+    if entry:
+        print(entry)
+    else:
+        print("📝 还没有收听记录。运行 radio morning 开始你的第一次电台体验！")
+    conn.close()
+
+
+@app.command()
+def cookie_refresh():
+    """获取 QQ Music Cookie 的帮助指引"""
+    print("""
+🍪 QQ Music Cookie 更新指南
+
+1. 在浏览器中打开 https://y.qq.com 并登录你的 QQ 音乐账号
+2. 打开开发者工具 (F12 或 Cmd+Opt+I)
+3. 切换到 Application (应用) 标签
+4. 在左侧 Storage → Cookies → y.qq.com
+5. 复制所有 Cookie (可以用 "Copy All" 或手动复制拼接)
+6. 粘贴到 config/config.yaml 中:
+
+   qqmusic:
+     cookie: "你复制的 Cookie 字符串"
+
+   （注意保留引号）
+
+7. 保存文件后运行 radio morning 验证是否生效
+""")
+
+
+@app.command()
+def status():
+    """查看电台状态"""
+    init_db()
+    conn = get_conn()
+    try:
+        recent = get_recent_listens(conn, limit=1)
+    finally:
+        conn.close()
+
+    if recent:
+        last = recent[0]
+        print(f"🎧 上次收听: {last['song_title']} — {last['artist']}")
+        print(f"   时间: {last['played_at']}")
+    else:
+        print("📻 个人电台已就绪")
+        print("   还没有收听记录 — 运行 radio morning 开始！")
+
+
+def main():
+    app()
+
+
+if __name__ == "__main__":
+    main()

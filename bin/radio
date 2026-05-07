@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Personal Radio — launch wrapper
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$PROJECT_DIR"
+
+# Find a working Python 3
+PYTHON=""
+for candidate in python3 python; do
+  if command -v "$candidate" &>/dev/null && "$candidate" -c "import sys; exit(0 if sys.version_info >= (3, 11) else 1)" 2>/dev/null; then
+    PYTHON="$candidate"
+    break
+  fi
+done
+
+if [ -z "$PYTHON" ]; then
+  echo "Error: Python 3.11+ not found" >&2
+  exit 1
+fi
+
+VENV_DIR="$PROJECT_DIR/.venv"
+
+# Ensure venv exists with deps
+if [ ! -f "$VENV_DIR/bin/python" ]; then
+  echo "⚙️  Setting up Python environment (first run)..." >&2
+  "$PYTHON" -m venv "$VENV_DIR"
+  "$VENV_DIR/bin/pip" install --quiet \
+    typer anthropic pyyaml pydantic structlog requests openai python-mpv 2>&1 | tail -1
+fi
+
+# Always use PYTHONPATH so personal_radio is importable
+# (avoid needing pip install -e . which requires pyproject.toml build chain)
+exec env PYTHONPATH="$PROJECT_DIR/src" "$VENV_DIR/bin/python" -m personal_radio.cli "$@"

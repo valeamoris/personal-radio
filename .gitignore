@@ -1,0 +1,13 @@
+# Personal Radio
+
+config/config.yaml
+data/
+exports/
+__pycache__/
+.venv/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+data
+.claude
