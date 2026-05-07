@@ -100,6 +100,10 @@ def _synthesize_v3(
     if options and options.emotion_scale:
         audio_params["emotion_scale"] = options.emotion_scale
 
+    additions: dict = {}
+    if options and options.context_texts:
+        additions["context_texts"] = options.context_texts
+
     body = {
         "user": {"uid": "personal-radio"},
         "req_params": {
@@ -108,6 +112,9 @@ def _synthesize_v3(
             "audio_params": audio_params,
         },
     }
+    if additions:
+        import json
+        body["req_params"]["additions"] = json.dumps(additions)
 
     resp = requests.post(
         V3_DEFAULT_URL,
@@ -142,7 +149,6 @@ def _parse_v3_stream(resp) -> bytes:
     for line in resp.iter_lines():
         if not line:
             continue
-        # SSE format: skip "data:" prefix if present
         if isinstance(line, bytes):
             line = line.decode()
         line = line.strip()
@@ -153,8 +159,12 @@ def _parse_v3_stream(resp) -> bytes:
         except Exception:
             continue
         code = obj.get("code", 0)
-        if code != 3000 and code != 3001:
-            continue  # intermediate frames may have code 3001 (continuing)
+        # V3 codes: 0=audio chunk, 20000000=final OK
+        if code == 20000000:
+            break
+        if code != 0:
+            msg = obj.get("message", "unknown")
+            raise TTSError(f"TTS API error: code={code}, message={msg}")
         audio_b64 = obj.get("data")
         if audio_b64:
             chunks.append(base64.b64decode(audio_b64))

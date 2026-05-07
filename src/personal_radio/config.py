@@ -37,6 +37,7 @@ class TTSOptions:
     emotion: str = ""
     emotion_scale: int = 0
     speech_rate: int = 0
+    context_texts: list[str] | None = None
 
 
 class DJShowConfig(BaseModel):

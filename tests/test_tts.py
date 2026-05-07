@@ -62,8 +62,12 @@ def _v3_stream_response(audio_bytes: bytes):
     import base64
     mock_resp = MagicMock()
     mock_resp.ok = True
-    data_line = f'{{"code":3000,"data":"{base64.b64encode(audio_bytes).decode()}"}}'
-    mock_resp.iter_lines.return_value = [data_line.encode()]
+    audio_line = f'{{"code":0,"data":"{base64.b64encode(audio_bytes).decode()}"}}'
+    final_line = '{"code":20000000,"message":"OK","data":null}'
+    mock_resp.iter_lines.return_value = [
+        audio_line.encode(),
+        final_line.encode(),
+    ]
     return mock_resp
 
 
