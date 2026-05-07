@@ -20,7 +20,6 @@ class RadioScript(BaseModel):
 
     @classmethod
     def from_llm_json(cls, data: dict) -> "RadioScript":
-        """Parse LLM JSON response, normalizing common LLM quirks."""
         if "opening_greeting" not in data and "greeting" in data:
             data["opening_greeting"] = data.pop("greeting")
         if "songs" not in data and "tracks" in data:
@@ -33,17 +32,55 @@ class RadioScript(BaseModel):
             song.setdefault("outro_script", "")
         return cls.model_validate(data)
 
-    def to_showfile(self) -> Path:
-        """Save the fully-resolved show JSON to disk so --resume skips all prep."""
+    def to_showfile(self, stage: str = "llm") -> Path:
+        """Save show state. stage: 'llm' (after LLM), 'search' (after song search),
+        'playurl' (after play URL resolution), 'done' (fully playable)."""
         SHOW_DIR.mkdir(parents=True, exist_ok=True)
-        path = SHOW_DIR / "latest_show.json"
+        path = SHOW_DIR / f"latest_show_{stage}.json"
         path.write_text(self.model_dump_json(indent=2))
         return path
 
     @classmethod
-    def from_showfile(cls) -> "RadioScript | None":
-        """Load the last saved show, if available."""
-        path = SHOW_DIR / "latest_show.json"
+    def from_showfile(cls, stage: str = "playurl") -> "RadioScript | None":
+        """Load the saved show state. Tries 'done' first, then the requested stage."""
+        for s in (stage, "llm"):
+            path = SHOW_DIR / f"latest_show_{s}.json"
+            if not path.exists():
+                continue
+            try:
+                return cls.model_validate_json(path.read_text())
+            except Exception:
+                continue
+        return None
+
+
+class ResolvedSong(BaseModel):
+    """A song that has been matched to a QQ Music track with play URL."""
+    title: str
+    artist: str
+    qqmusic_id: str
+    qqmusic_title: str
+    qqmusic_artist: str
+    intro_script: str = ""
+    outro_script: str = ""
+    play_url: str = ""
+
+
+class PlayableShow(BaseModel):
+    """Fully resolved show with play URLs. Saved at stage 'done' for instant resume."""
+    opening_greeting: str
+    songs: list[ResolvedSong]
+    closing_words: str
+
+    def to_showfile(self) -> Path:
+        SHOW_DIR.mkdir(parents=True, exist_ok=True)
+        path = SHOW_DIR / "latest_show_done.json"
+        path.write_text(self.model_dump_json(indent=2))
+        return path
+
+    @classmethod
+    def from_showfile(cls) -> "PlayableShow | None":
+        path = SHOW_DIR / "latest_show_done.json"
         if not path.exists():
             return None
         try:

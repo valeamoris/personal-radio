@@ -15,7 +15,7 @@ from personal_radio.memory import (
     log_listen,
     save_diary_entry,
 )
-from personal_radio.models import RadioScript
+from personal_radio.models import RadioScript, PlayableShow, ResolvedSong
 from personal_radio.player import Player
 from personal_radio.qqmusic import search, get_play_url, AuthError, QQMusicError
 from personal_radio.tts import synthesize_to_file, TTSError
@@ -118,32 +118,35 @@ def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict
 
 @app.command()
 def morning(
-    resume: bool = typer.Option(False, "--resume", "-r", help="跳过准备步骤，直接播放上一期节目"),
+    resume: str = typer.Option("", "--resume", "-r", help="从指定阶段恢复: llm, search, playurl, done"),
     vibe: str = typer.Option("", "--vibe", "-v", help="今天的心情/状态描述"),
 ):
-    """启动晨间电台节目"""
+    """启动晨间电台节目
+
+    --resume 阶段说明：
+      llm     = 跳过 LLM 生成，从歌曲搜索开始
+      search  = 跳过搜索，从获取播放链接开始
+      playurl = 跳过获取链接，从播放开始
+      done    = 直接播放已完整保存的节目
+    """
     try:
         config = AppConfig.load()
     except FileNotFoundError as e:
         print(f"❌ {e}")
         raise typer.Exit(code=1)
 
-    playable: list[dict] = []
+    STAGES = ("", "llm", "search", "playurl", "done")
+    resume_from = resume
 
-    if resume:
-        print("📻 从上次保存的节目恢复...")
-        script = RadioScript.from_showfile()
-        if script is None:
-            print("❌ 没有找到保存的节目。请运行 radio morning 创建新节目。")
-            raise typer.Exit(code=1)
-        greeting = script.opening_greeting
-        closing = script.closing_words
-        songs_raw = [s.model_dump() for s in script.songs]
-    else:
+    playable: list[dict] = []
+    conn = None
+    session_id = f"morning-{datetime.now().strftime('%Y%m%d-%H%M')}"
+
+    # ── Stage: LLM generation ──
+    if resume_from not in ("llm", "search", "playurl", "done"):
         print("📻 正在启动个人电台...")
         init_db()
         conn = get_conn()
-        session_id = f"morning-{datetime.now().strftime('%Y%m%d-%H%M')}"
         profile = load_profile(conn)
         recent_listens = get_recent_listens(conn)
 
@@ -179,41 +182,104 @@ def morning(
         songs_raw = [s.model_dump() for s in script.songs]
         closing = script.closing_words
 
-    # Song resolution (shared path)
-    print("🔍 正在查找歌曲...")
-    try:
-        resolved = _resolve_songs(config.qqmusic.cookie, songs_raw)
-    except AuthError:
-        print("❌ QQ Music Cookie 已过期。请运行: radio cookie-refresh")
-        raise typer.Exit(code=1)
+        # Save after LLM stage
+        script.to_showfile("llm")
+    else:
+        print(f"📻 从 --resume {resume_from} 恢复...")
+        script = RadioScript.from_showfile("llm")
+        if script is None:
+            print("❌ 没有找到 LLM 阶段的保存文件。请运行 radio morning 创建新节目。")
+            raise typer.Exit(code=1)
+        greeting = script.opening_greeting
+        songs_raw = [s.model_dump() for s in script.songs]
+        closing = script.closing_words
 
-    if not resolved:
-        print("❌ 没有找到任何可播放的歌曲。请稍后重试。")
-        raise typer.Exit(code=1)
+    # ── Stage: Song search ──
+    if resume_from not in ("search", "playurl", "done"):
+        print("🔍 正在查找歌曲...")
+        try:
+            resolved = _resolve_songs(config.qqmusic.cookie, songs_raw)
+        except AuthError:
+            print("❌ QQ Music Cookie 已过期。请运行: radio cookie-refresh")
+            raise typer.Exit(code=1)
+        if not resolved:
+            print("❌ 没有找到任何可播放的歌曲。请稍后重试。")
+            raise typer.Exit(code=1)
+        # Save after search stage
+        RadioScript(
+            opening_greeting=greeting,
+            songs=[dict(
+                title=s["_qqmusic_title"], artist=s["_qqmusic_artist"],
+                intro_script=s.get("intro_script", ""),
+                outro_script=s.get("outro_script", ""),
+            ) for s in resolved],
+            closing_words=closing,
+        ).to_showfile("search")
+    else:
+        print("⏭️  跳过歌曲搜索...")
 
-    print()
-    print("🔗 正在获取播放链接...")
-    try:
-        playable = _resolve_play_urls(config.qqmusic.cookie, resolved)
-    except AuthError:
-        print("❌ QQ Music Cookie 已过期。请运行: radio cookie-refresh")
-        raise typer.Exit(code=1)
+    # ── Stage: Play URL resolution ──
+    if resume_from not in ("playurl", "done"):
+        print()
+        print("🔗 正在获取播放链接...")
+        if resume_from == "search":
+            # Load resolved songs from search stage
+            script = RadioScript.from_showfile("search")
+            resolved = [dict(
+                _qqmusic_title=s["title"], _qqmusic_artist=s["artist"],
+                intro_script=s.get("intro_script", ""),
+                outro_script=s.get("outro_script", ""),
+            ) for s in script.songs] if script else []
+        try:
+            playable = _resolve_play_urls(config.qqmusic.cookie, resolved)
+        except AuthError:
+            print("❌ QQ Music Cookie 已过期。请运行: radio cookie-refresh")
+            raise typer.Exit(code=1)
+        if not playable:
+            print("❌ 没有可播放的歌曲。请稍后重试。")
+            raise typer.Exit(code=1)
+        # Save after play URL stage
+        RadioScript(
+            opening_greeting=greeting,
+            songs=[dict(
+                title=s["_qqmusic_title"], artist=s["_qqmusic_artist"],
+                intro_script=s.get("intro_script", ""),
+                outro_script=s.get("outro_script", ""),
+            ) for s in playable],
+            closing_words=closing,
+        ).to_showfile("playurl")
+        # Also save full playable show for instant resume
+        PlayableShow(
+            opening_greeting=greeting,
+            songs=[ResolvedSong(
+                title=s.get("_qqmusic_title", ""),
+                artist=s.get("_qqmusic_artist", ""),
+                qqmusic_id=s.get("_qqmusic_id", ""),
+                qqmusic_title=s.get("_qqmusic_title", ""),
+                qqmusic_artist=s.get("_qqmusic_artist", ""),
+                intro_script=s.get("intro_script", ""),
+                outro_script=s.get("outro_script", ""),
+                play_url=s.get("_play_url", ""),
+            ) for s in playable],
+            closing_words=closing,
+        ).to_showfile()
+    else:
+        print("⏭️  跳过播放链接获取...")
 
-    if not playable:
-        print("❌ 没有可播放的歌曲。请稍后重试。")
-        raise typer.Exit(code=1)
-
-    # Save showfile for --resume
-    showfile_script = RadioScript(
-        opening_greeting=greeting,
-        songs=[dict(
-            title=s["_qqmusic_title"], artist=s["_qqmusic_artist"],
-            intro_script=s.get("intro_script", ""),
-            outro_script=s.get("outro_script", ""),
-        ) for s in playable],
-        closing_words=closing,
-    )
-    showfile_script.to_showfile()
+    if resume_from == "done":
+        full = PlayableShow.from_showfile()
+        if full is None:
+            print("❌ 没有找到完整节目。请运行 radio morning 创建新节目。")
+            raise typer.Exit(code=1)
+        greeting = full.opening_greeting
+        playable = [dict(
+            _qqmusic_title=s.qqmusic_title,
+            _qqmusic_artist=s.qqmusic_artist,
+            _play_url=s.play_url,
+            intro_script=s.intro_script,
+            outro_script=s.outro_script,
+        ) for s in full.songs]
+        closing = full.closing_words
 
     print()
     print(f"🎧 开始播放 — 共 {len(playable)} 首歌")
@@ -223,8 +289,7 @@ def morning(
 
     _run_show(player, config, greeting, playable, closing)
 
-    # Save diary
-    if not resume:
+    if conn:
         diary_lines = "\n".join(
             f"  - {s['_qqmusic_title']} — {s['_qqmusic_artist']}" for s in playable
         )
@@ -236,8 +301,11 @@ def morning(
 
     player.stop()
     print(f"\n👋 {closing}")
-    print("\n📝 节目已保存 — 如有中断可用 radio morning --resume 恢复")
+    resume_hint = ""
     if not resume:
+        resume_hint = " — 中断可用 radio morning --resume done"
+    print(f"\n📝 节目已保存{resume_hint}")
+    if conn:
         conn.close()
 
 
