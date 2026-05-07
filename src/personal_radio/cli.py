@@ -93,9 +93,17 @@ def _resolve_play_urls(
     return playable
 
 
-def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict], closing: str, conn, session_id: str, opening_emotion: str = "", opening_emotion_scale: int = 0):
+def _make_opts(emotion, scale, context_text):
+    """Build TTSOptions if any TTS control field is set."""
+    if emotion or context_text:
+        texts = [context_text] if context_text else None
+        return TTSOptions(emotion=emotion, emotion_scale=scale, context_texts=texts)
+    return None
+
+
+def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict], closing: str, conn, session_id: str, opening_emotion: str = "", opening_emotion_scale: int = 0, opening_context_text: str = ""):
     """Play the radio show: greeting → songs with intros/outros → closing."""
-    greet_opts = TTSOptions(emotion=opening_emotion, emotion_scale=opening_emotion_scale) if opening_emotion else None
+    greet_opts = _make_opts(opening_emotion, opening_emotion_scale, opening_context_text)
     path = _tts(greeting, config, options=greet_opts)
     if path:
         player.play_tts(path)
@@ -105,7 +113,11 @@ def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict
 
         intro = song.get("intro_script", "")
         if intro:
-            intro_opts = TTSOptions(emotion=song.get("intro_emotion", ""), emotion_scale=song.get("intro_emotion_scale", 0)) if song.get("intro_emotion") else None
+            intro_opts = _make_opts(
+                song.get("intro_emotion", ""),
+                song.get("intro_emotion_scale", 0),
+                song.get("intro_context_text", ""),
+            )
             path = _tts(intro, config, options=intro_opts)
             if path:
                 player.play_with_intro(path, song["_play_url"])
@@ -303,7 +315,8 @@ def morning(
 
     _run_show(player, config, greeting, playable, closing, conn, session_id,
               opening_emotion=script.opening_emotion,
-              opening_emotion_scale=script.opening_emotion_scale)
+              opening_emotion_scale=script.opening_emotion_scale,
+              opening_context_text=script.opening_context_text)
 
     if conn:
         diary_lines = "\n".join(
