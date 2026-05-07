@@ -206,7 +206,7 @@ def morning(
     # Save showfile for --resume
     showfile_script = RadioScript(
         opening_greeting=greeting,
-        songs=[RadioScript.Song(
+        songs=[dict(
             title=s["_qqmusic_title"], artist=s["_qqmusic_artist"],
             intro_script=s.get("intro_script", ""),
             outro_script=s.get("outro_script", ""),
