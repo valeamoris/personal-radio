@@ -1,86 +1,122 @@
-"""Tests for RadioScript and Song Pydantic models."""
+"""Tests for models.py — RadioScript and Song."""
+import json
 import pytest
+from pathlib import Path
 from personal_radio.models import Song, RadioScript
 
 
-def test_song_minimal():
-    s = Song(title="Bohemian Rhapsody", artist="Queen", intro_script="大家好，接下来是一首经典...")
-    assert s.title == "Bohemian Rhapsody"
-    assert s.artist == "Queen"
-    assert s.outro_script == ""
+class TestSong:
+    def test_minimal(self):
+        s = Song(title="T", artist="A", intro_script="intro")
+        assert s.title == "T"
+        assert s.artist == "A"
+        assert s.outro_script == ""
+
+    def test_intro_too_long_raises(self):
+        with pytest.raises(Exception):
+            Song(title="T", artist="A", intro_script="x" * 301)
+
+    def test_outro_defaults_empty(self):
+        s = Song(title="T", artist="A", intro_script="i")
+        assert s.outro_script == ""
 
 
-def test_radio_script_from_llm_json_happy():
-    data = {
-        "opening_greeting": "早上好！今天是个适合听音乐的日子。",
-        "songs": [
-            {
-                "title": "Yesterday",
-                "artist": "The Beatles",
-                "intro_script": "这是一首跨越时代的经典。",
-                "outro_script": "永远的披头士。",
-            },
-            {
-                "title": "Bohemian Rhapsody",
-                "artist": "Queen",
-                "intro_script": "歌剧摇滚的巅峰之作。",
-            },
-        ],
-        "closing_words": "今天的节目就到这里，明天见！",
-    }
-    script = RadioScript.from_llm_json(data)
-    assert len(script.songs) == 2
-    assert script.opening_greeting == data["opening_greeting"]
-    assert script.songs[0].outro_script == "永远的披头士。"
-    assert script.songs[1].outro_script == ""
-    assert script.closing_words == data["closing_words"]
+class TestRadioScript:
+    def test_from_llm_json_happy(self):
+        data = {
+            "opening_greeting": "早上好！",
+            "songs": [
+                {"title": "Yesterday", "artist": "The Beatles",
+                 "intro_script": "经典。", "outro_script": "披头士。"},
+                {"title": "Hallelujah", "artist": "Leonard Cohen",
+                 "intro_script": "名曲。"},
+            ],
+            "closing_words": "明天见！",
+        }
+        script = RadioScript.from_llm_json(data)
+        assert len(script.songs) == 2
+        assert script.opening_greeting == "早上好！"
+        assert script.songs[0].outro_script == "披头士。"
+        assert script.songs[1].outro_script == ""
 
+    def test_from_llm_json_alt_keys(self):
+        data = {
+            "greeting": "嗨！",
+            "songs": [{"title": "T", "artist": "A", "intro_script": "i"}],
+            "closing_words": "再见！",
+        }
+        script = RadioScript.from_llm_json(data)
+        assert script.opening_greeting == "嗨！"
 
-def test_radio_script_from_llm_json_alt_keys():
-    """LLM sometimes uses 'greeting' instead of 'opening_greeting'."""
-    data = {
-        "greeting": "嗨，欢迎收听！",
-        "songs": [{"title": "Test", "artist": "Test", "intro_script": "Test intro"}],
-        "closing_words": "再见！",
-    }
-    script = RadioScript.from_llm_json(data)
-    assert script.opening_greeting == "嗨，欢迎收听！"
-
-
-def test_radio_script_from_llm_json_tracks_key():
-    """LLM might use 'tracks' instead of 'songs'."""
-    data = {
-        "opening_greeting": "Hello",
-        "tracks": [{"title": "T1", "artist": "A1", "intro_script": "Intro"}],
-        "closing_words": "Bye",
-    }
-    script = RadioScript.from_llm_json(data)
-    assert len(script.songs) == 1
-
-
-def test_radio_script_from_llm_json_intro_alt():
-    """LLM might use 'intro' instead of 'intro_script'."""
-    data = {
-        "opening_greeting": "H",
-        "songs": [{"title": "T", "artist": "A", "intro": "Short intro"}],
-        "closing_words": "B",
-    }
-    script = RadioScript.from_llm_json(data)
-    assert script.songs[0].intro_script == "Short intro"
-
-
-def test_radio_script_empty_songs():
-    with pytest.raises(Exception):
-        RadioScript.from_llm_json({
+    def test_from_llm_json_tracks_key(self):
+        data = {
             "opening_greeting": "H",
-            "songs": [],
+            "tracks": [{"title": "T", "artist": "A", "intro_script": "i"}],
             "closing_words": "B",
-        })
+        }
+        script = RadioScript.from_llm_json(data)
+        assert len(script.songs) == 1
+
+    def test_from_llm_json_intro_alt(self):
+        data = {
+            "opening_greeting": "H",
+            "songs": [{"title": "T", "artist": "A", "intro": "hello"}],
+            "closing_words": "B",
+        }
+        script = RadioScript.from_llm_json(data)
+        assert script.songs[0].intro_script == "hello"
+
+    def test_empty_songs_raises(self):
+        with pytest.raises(Exception):
+            RadioScript.from_llm_json({
+                "opening_greeting": "H", "songs": [], "closing_words": "B",
+            })
+
+    def test_too_many_songs_raises(self):
+        with pytest.raises(Exception):
+            RadioScript.from_llm_json({
+                "opening_greeting": "H",
+                "songs": [{"title": "T", "artist": "A", "intro_script": "i"}] * 11,
+                "closing_words": "B",
+            })
 
 
-def test_radio_script_intro_too_long():
-    with pytest.raises(Exception):
-        Song(
-            title="T", artist="A",
-            intro_script="x" * 301,  # exceeds max_length=300
-        )
+class TestShowfile:
+    def test_save_and_load_roundtrip(self, tmp_path):
+        import personal_radio.models as m
+        orig_dir = m.SHOW_DIR
+        m.SHOW_DIR = tmp_path
+        try:
+            script = RadioScript(
+                opening_greeting="Greeting",
+                songs=[Song(title="T", artist="A", intro_script="intro", outro_script="outro")],
+                closing_words="Close",
+            )
+            path = script.to_showfile()
+            assert path.exists()
+            loaded = RadioScript.from_showfile()
+            assert loaded is not None
+            assert loaded.opening_greeting == "Greeting"
+            assert loaded.songs[0].title == "T"
+        finally:
+            m.SHOW_DIR = orig_dir
+
+    def test_from_showfile_no_file(self, tmp_path):
+        import personal_radio.models as m
+        orig_dir = m.SHOW_DIR
+        m.SHOW_DIR = tmp_path
+        try:
+            assert RadioScript.from_showfile() is None
+        finally:
+            m.SHOW_DIR = orig_dir
+
+    def test_from_showfile_corrupted(self, tmp_path):
+        import personal_radio.models as m
+        orig_dir = m.SHOW_DIR
+        m.SHOW_DIR = tmp_path
+        try:
+            p = tmp_path / "latest_show.json"
+            p.write_text("not json")
+            assert RadioScript.from_showfile() is None
+        finally:
+            m.SHOW_DIR = orig_dir
