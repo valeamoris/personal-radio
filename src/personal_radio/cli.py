@@ -4,7 +4,7 @@ from datetime import datetime
 import structlog
 import typer
 
-from personal_radio.config import AppConfig
+from personal_radio.config import AppConfig, TTSOptions
 from personal_radio.dj import generate_script_streaming, GENERATOR_DONE
 from personal_radio.memory import (
     get_conn,
@@ -31,7 +31,7 @@ app = typer.Typer(
 logger = structlog.get_logger()
 
 
-def _tts(text: str, config: AppConfig) -> str | None:
+def _tts(text: str, config: AppConfig, options: TTSOptions | None = None) -> str | None:
     """Synthesize TTS, return file path or None on failure."""
     try:
         return str(synthesize_to_file(
@@ -40,6 +40,8 @@ def _tts(text: str, config: AppConfig) -> str | None:
             config.tts.access_token,
             config.tts.voice_type,
             config.tts.base_url,
+            resource_id=config.tts.resource_id,
+            options=options,
         ))
     except TTSError:
         return None
@@ -91,9 +93,10 @@ def _resolve_play_urls(
     return playable
 
 
-def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict], closing: str, conn, session_id: str):
+def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict], closing: str, conn, session_id: str, opening_emotion: str = "", opening_emotion_scale: int = 0):
     """Play the radio show: greeting → songs with intros/outros → closing."""
-    path = _tts(greeting, config)
+    greet_opts = TTSOptions(emotion=opening_emotion, emotion_scale=opening_emotion_scale) if opening_emotion else None
+    path = _tts(greeting, config, options=greet_opts)
     if path:
         player.play_tts(path)
 
@@ -102,7 +105,8 @@ def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict
 
         intro = song.get("intro_script", "")
         if intro:
-            path = _tts(intro, config)
+            intro_opts = TTSOptions(emotion=song.get("intro_emotion", ""), emotion_scale=song.get("intro_emotion_scale", 0)) if song.get("intro_emotion") else None
+            path = _tts(intro, config, options=intro_opts)
             if path:
                 player.play_with_intro(path, song["_play_url"])
             else:
@@ -297,7 +301,9 @@ def morning(
     player = Player()
     player.start()
 
-    _run_show(player, config, greeting, playable, closing, conn, session_id)
+    _run_show(player, config, greeting, playable, closing, conn, session_id,
+              opening_emotion=script.opening_emotion,
+              opening_emotion_scale=script.opening_emotion_scale)
 
     if conn:
         diary_lines = "\n".join(
