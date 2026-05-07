@@ -104,7 +104,7 @@ def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict
         if intro:
             path = _tts(intro, config)
             if path:
-                player.segue(path, song["_play_url"])
+                player.play_with_intro(path, song["_play_url"])
             else:
                 player.play_song(song["_play_url"])
         else:
