@@ -119,7 +119,7 @@ def _synthesize_v3(
         json=body,
         timeout=30,
     )
-    return _parse_response(resp)
+    return _parse_v3_stream(resp)
 
 
 def _parse_response(resp) -> bytes:
@@ -132,6 +132,35 @@ def _parse_response(resp) -> bytes:
     if not audio_b64:
         raise TTSError("TTS response missing audio data")
     return base64.b64decode(audio_b64)
+
+
+def _parse_v3_stream(resp) -> bytes:
+    """Parse V3 streaming NDJSON response — concatenate audio chunks."""
+    if not resp.ok:
+        raise TTSError(f"TTS API error: HTTP {resp.status_code}: {resp.text[:200]}")
+    chunks = []
+    for line in resp.iter_lines():
+        if not line:
+            continue
+        # SSE format: skip "data:" prefix if present
+        if isinstance(line, bytes):
+            line = line.decode()
+        line = line.strip()
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        try:
+            obj = __import__("json").loads(line)
+        except Exception:
+            continue
+        code = obj.get("code", 0)
+        if code != 3000 and code != 3001:
+            continue  # intermediate frames may have code 3001 (continuing)
+        audio_b64 = obj.get("data")
+        if audio_b64:
+            chunks.append(base64.b64decode(audio_b64))
+    if not chunks:
+        raise TTSError("TTS streaming response contained no audio data")
+    return b"".join(chunks)
 
 
 def synthesize_to_file(

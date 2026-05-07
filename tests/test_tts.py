@@ -57,29 +57,27 @@ class TestSynthesizeV1:
             synthesize("hello", "id", "tok")
 
 
+def _v3_stream_response(audio_bytes: bytes):
+    """Build a mock response that simulates V3 NDJSON streaming."""
+    import base64
+    mock_resp = MagicMock()
+    mock_resp.ok = True
+    data_line = f'{{"code":3000,"data":"{base64.b64encode(audio_bytes).decode()}"}}'
+    mock_resp.iter_lines.return_value = [data_line.encode()]
+    return mock_resp
+
+
 class TestSynthesizeV3:
     @patch("personal_radio.tts.requests")
     def test_v3_happy_path(self, mock_req):
         fake_audio = b"v3_audio_data"
-        mock_resp = MagicMock()
-        mock_resp.ok = True
-        mock_resp.json.return_value = {
-            "code": 3000,
-            "data": base64.b64encode(fake_audio).decode(),
-        }
-        mock_req.post.return_value = mock_resp
+        mock_req.post.return_value = _v3_stream_response(fake_audio)
         result = synthesize("你好", "id", "tok", resource_id="seed-tts-2.0")
         assert result == fake_audio
 
     @patch("personal_radio.tts.requests")
     def test_v3_uses_correct_headers(self, mock_req):
-        mock_resp = MagicMock()
-        mock_resp.ok = True
-        mock_resp.json.return_value = {
-            "code": 3000,
-            "data": base64.b64encode(b"x").decode(),
-        }
-        mock_req.post.return_value = mock_resp
+        mock_req.post.return_value = _v3_stream_response(b"x")
         synthesize("hello", "id", "api-key-123", resource_id="seed-tts-2.0")
         call_headers = mock_req.post.call_args[1]["headers"]
         assert call_headers["X-Api-Key"] == "api-key-123"
@@ -87,13 +85,7 @@ class TestSynthesizeV3:
 
     @patch("personal_radio.tts.requests")
     def test_v3_passes_emotion_params(self, mock_req):
-        mock_resp = MagicMock()
-        mock_resp.ok = True
-        mock_resp.json.return_value = {
-            "code": 3000,
-            "data": base64.b64encode(b"x").decode(),
-        }
-        mock_req.post.return_value = mock_resp
+        mock_req.post.return_value = _v3_stream_response(b"x")
         opts = TTSOptions(emotion="happy", emotion_scale=4, speech_rate=5)
         synthesize("hello", "id", "key", resource_id="seed-tts-2.0", options=opts)
         call_body = mock_req.post.call_args[1]["json"]
@@ -102,26 +94,14 @@ class TestSynthesizeV3:
 
     @patch("personal_radio.tts.requests")
     def test_v3_no_emotion_when_none(self, mock_req):
-        mock_resp = MagicMock()
-        mock_resp.ok = True
-        mock_resp.json.return_value = {
-            "code": 3000,
-            "data": base64.b64encode(b"x").decode(),
-        }
-        mock_req.post.return_value = mock_resp
+        mock_req.post.return_value = _v3_stream_response(b"x")
         synthesize("hello", "id", "key", resource_id="seed-tts-2.0")
         call_body = mock_req.post.call_args[1]["json"]
         assert "emotion" not in call_body["req_params"]["audio_params"]
 
     @patch("personal_radio.tts.requests")
     def test_v3_uses_speaker_from_voice_type(self, mock_req):
-        mock_resp = MagicMock()
-        mock_resp.ok = True
-        mock_resp.json.return_value = {
-            "code": 3000,
-            "data": base64.b64encode(b"x").decode(),
-        }
-        mock_req.post.return_value = mock_resp
+        mock_req.post.return_value = _v3_stream_response(b"x")
         synthesize("hi", "id", "key", voice_type="BV701_streaming", resource_id="seed-tts-2.0")
         call_body = mock_req.post.call_args[1]["json"]
         assert call_body["req_params"]["speaker"] == "BV701_streaming"
@@ -137,10 +117,10 @@ class TestSynthesizeV3:
             synthesize("x", "id", "key", resource_id="seed-tts-2.0")
 
     @patch("personal_radio.tts.requests")
-    def test_v3_bad_code(self, mock_req):
+    def test_v3_empty_stream(self, mock_req):
         mock_resp = MagicMock()
         mock_resp.ok = True
-        mock_resp.json.return_value = {"code": 3001, "message": "invalid"}
+        mock_resp.iter_lines.return_value = []
         mock_req.post.return_value = mock_resp
         with pytest.raises(TTSError):
             synthesize("x", "id", "key", resource_id="seed-tts-2.0")
