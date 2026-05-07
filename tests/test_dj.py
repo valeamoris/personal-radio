@@ -35,14 +35,34 @@ class TestRepairJsonStrings:
         repaired = _repair_json_strings('{"text": "col1\tcol2"}')
         assert r"\t" in repaired
 
-    def test_handles_smart_quotes(self):
-        repaired = _repair_json_strings('{"text": "“你好”"}')
+    def test_curly_quotes_as_json_delimiters_normalized(self):
+        """Curly quotes used AS JSON delimiters (outside strings) get straightened."""
+        repaired = _repair_json_strings('“opening_greeting”: “hello”')
         assert "“" not in repaired
         assert "”" not in repaired
+        assert '"' in repaired
+
+    def test_curly_quotes_inside_string_survive(self):
+        """Curly quotes inside a JSON string value are content, not delimiters."""
+        repaired = _repair_json_strings('{"text": "“你好”"}')
+        assert "“" in repaired
+        assert "”" in repaired
+        import json
+        d = json.loads(repaired)
+        assert "“" in d["text"]
 
     def test_preserves_valid_escapes(self):
         import json
         json.loads(_repair_json_strings(r'{"text": "hello \"world\"\nline2"}'))
+
+    def test_curly_quotes_inside_string_value(self):
+        """Chinese curly quotes inside a JSON string value must survive as-is.
+        They are NOT JSON delimiters — they're part of the content."""
+        raw = '{"intro_script": "法国人叫她“小云雀”"}'
+        repaired = _repair_json_strings(raw)
+        import json
+        d = json.loads(repaired)
+        assert "小云雀" in d["intro_script"]
 
     def test_idempotent_on_valid(self):
         valid = '{"a": "hello", "b": 1}'

@@ -124,15 +124,16 @@ def _extract_json(text: str) -> str:
 
 def _repair_json_strings(text: str) -> str:
     """Fix JSON failures in LLM output."""
-    # Normalize curly/smart quotes to straight quotes (common in Chinese text)
-    text = text.replace("“", '"').replace("”", '"')  # " "
-    text = text.replace("‘", "'").replace("’", "'")  # ' '
+    # Normalize single quotes to straight (always — they aren’t valid JSON delimiters)
+    text = text.replace("‘", "'").replace("’", "'")
     text = text.replace("＂", '"')   # fullwidth quotation mark
+
+    _DELIMITER_AFTER = frozenset((":", ",", "]", "}"))
 
     result = []
     in_string = False
     escape_next = False
-    for ch in text:
+    for i, ch in enumerate(text):
         if escape_next:
             result.append(ch)
             escape_next = False
@@ -141,10 +142,6 @@ def _repair_json_strings(text: str) -> str:
             result.append(ch)
             escape_next = True
             continue
-        if ch == '"' and not escape_next:
-            in_string = not in_string
-            result.append(ch)
-            continue
         if in_string:
             if ch == "\n":
                 result.append("\\n")
@@ -152,10 +149,32 @@ def _repair_json_strings(text: str) -> str:
                 result.append("\\r")
             elif ch == "\t":
                 result.append("\\t")
+            elif ch == '"':
+                # A " inside a string is either the closing delimiter
+                # or unescaped content. Look at the next non-whitespace char.
+                j = i + 1
+                while j < len(text) and text[j] in (" ", "\t", "\n", "\r"):
+                    j += 1
+                nxt = text[j] if j < len(text) else ""
+                if nxt in _DELIMITER_AFTER:
+                    # Closing delimiter — end the string
+                    in_string = False
+                    result.append(ch)
+                else:
+                    # Content quote — escape it
+                    result.append("\\\"")
             else:
                 result.append(ch)
         else:
-            result.append(ch)
+            if ch == "“":
+                result.append('"')
+            elif ch == "”":
+                result.append('"')
+            elif ch == '"':
+                in_string = True
+                result.append(ch)
+            else:
+                result.append(ch)
     return "".join(result)
 
 
