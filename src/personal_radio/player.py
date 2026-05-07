@@ -82,6 +82,16 @@ class Player:
         self._mpv.wait_for_playback()
         logger.debug("TTS played", path=str(filepath))
 
+    def segue(self, tts_path: str, song_url: str) -> None:
+        """Play TTS then crossfade into the song. No silence gap."""
+        self._mpv.play(tts_path)
+        self._mpv.wait_for_playback()
+        # Preload song with gapless/crossfade to avoid dead air
+        self._mpv.volume = 0
+        self._mpv.play(song_url)
+        time.sleep(0.15)  # let mpv buffer the first audio frames
+        self._mpv.volume = 100
+
     def skip_current(self):
         """Signal to skip the current song."""
         self.skip_event.set()

@@ -100,9 +100,11 @@ def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict
         if intro:
             path = _tts(intro, config)
             if path:
-                player.play_tts(path)
-
-        player.play_song(song["_play_url"])
+                player.segue(path, song["_play_url"])
+            else:
+                player.play_song(song["_play_url"])
+        else:
+            player.play_song(song["_play_url"])
 
         outro = song.get("outro_script", "")
         if outro:
