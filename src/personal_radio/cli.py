@@ -47,6 +47,19 @@ def _tts(text: str, config: AppConfig, options: TTSOptions | None = None) -> str
         return None
 
 
+def _song_dict(s: dict, title_k: str = "_qqmusic_title", artist_k: str = "_qqmusic_artist") -> dict:
+    """Build a Song-compatible dict from a resolved song record, preserving TTS fields."""
+    return {
+        "title": s[title_k],
+        "artist": s[artist_k],
+        "intro_script": s.get("intro_script", ""),
+        "intro_emotion": s.get("intro_emotion", ""),
+        "intro_emotion_scale": s.get("intro_emotion_scale", 0),
+        "intro_context_text": s.get("intro_context_text", ""),
+        "outro_script": s.get("outro_script", ""),
+    }
+
+
 def _resolve_songs(
     cookie: str,
     songs: list[dict],
@@ -234,11 +247,10 @@ def morning(
         # Save after search stage
         RadioScript(
             opening_greeting=greeting,
-            songs=[dict(
-                title=s["_qqmusic_title"], artist=s["_qqmusic_artist"],
-                intro_script=s.get("intro_script", ""),
-                outro_script=s.get("outro_script", ""),
-            ) for s in resolved],
+            opening_emotion=script.opening_emotion,
+            opening_emotion_scale=script.opening_emotion_scale,
+            opening_context_text=script.opening_context_text,
+            songs=[_song_dict(s) for s in resolved],
             closing_words=closing,
         ).to_showfile("search")
     else:
@@ -254,6 +266,9 @@ def morning(
             resolved = [dict(
                 _qqmusic_title=s["title"], _qqmusic_artist=s["artist"],
                 intro_script=s.get("intro_script", ""),
+                intro_emotion=s.get("intro_emotion", ""),
+                intro_emotion_scale=s.get("intro_emotion_scale", 0),
+                intro_context_text=s.get("intro_context_text", ""),
                 outro_script=s.get("outro_script", ""),
             ) for s in script.songs] if script else []
         try:
@@ -267,11 +282,10 @@ def morning(
         # Save after play URL stage
         RadioScript(
             opening_greeting=greeting,
-            songs=[dict(
-                title=s["_qqmusic_title"], artist=s["_qqmusic_artist"],
-                intro_script=s.get("intro_script", ""),
-                outro_script=s.get("outro_script", ""),
-            ) for s in playable],
+            opening_emotion=script.opening_emotion,
+            opening_emotion_scale=script.opening_emotion_scale,
+            opening_context_text=script.opening_context_text,
+            songs=[_song_dict(s) for s in playable],
             closing_words=closing,
         ).to_showfile("playurl")
         # Also save full playable show for instant resume
