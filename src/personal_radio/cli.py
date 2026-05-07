@@ -115,15 +115,22 @@ def _make_opts(emotion, scale, context_text):
 
 
 def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict], closing: str, conn, session_id: str, opening_emotion: str = "", opening_emotion_scale: int = 0, opening_context_text: str = ""):
-    """Play the radio show: greeting → songs with intros/outros → closing."""
+    """Play the radio show: greeting → songs with intros/outros → closing.
+
+    All TTS is pre-generated before playback starts, avoiding pauses during the show.
+    """
+
+    # ── Pre-generate all TTS ──
     greet_opts = _make_opts(opening_emotion, opening_emotion_scale, opening_context_text)
+    tts_queue: list[dict] = []
+    total = 1 + len(songs) + (1 if closing else 0)
+    print(f"\n🎙️  预生成语音 ({total} 段)...")
+
     path = _tts(greeting, config, options=greet_opts)
-    if path:
-        player.play_tts(path)
+    tts_queue.append({"type": "greeting", "path": path})
+    print(f"  ✅ 开场 — {greeting[:30]}...")
 
     for i, song in enumerate(songs):
-        print(f"\n▶️  [{i+1}/{len(songs)}] {song['_qqmusic_title']} — {song['_qqmusic_artist']}")
-
         intro = song.get("intro_script", "")
         if intro:
             intro_opts = _make_opts(
@@ -132,26 +139,43 @@ def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict
                 song.get("intro_context_text", ""),
             )
             path = _tts(intro, config, options=intro_opts)
-            if path:
-                player.play_with_intro(path, song["_play_url"])
-            else:
-                player.play_song(song["_play_url"])
         else:
-            player.play_song(song["_play_url"])
-
-        log_listen(conn, song["_qqmusic_title"], song["_qqmusic_artist"],
-                   song.get("_qqmusic_id", ""), LISTEN_ACTION_PLAYED, session_id)
-
-        outro = song.get("outro_script", "")
-        if outro:
-            path = _tts(outro, config)
-            if path:
-                player.play_tts(path)
+            path = None
+        tts_queue.append({"type": "intro", "path": path, "song": song})
+        label = "✅" if path else "⏭️"
+        print(f"  {label} 介绍 {i+1}/{len(songs)} — {song.get('intro_script', '')[:30]}...")
 
     if closing:
         path = _tts(closing, config)
-        if path:
-            player.play_tts(path)
+        tts_queue.append({"type": "closing", "path": path})
+        print(f"  ✅ 结尾 — {closing[:30]}...")
+
+    print()
+
+    # ── Play ──
+    for item in tts_queue:
+        if item["type"] == "greeting":
+            if item["path"]:
+                player.play_tts(item["path"])
+
+        elif item["type"] == "intro":
+            song = item["song"]
+            print(f"\n▶️  {song['_qqmusic_title']} — {song['_qqmusic_artist']}")
+            if item["path"]:
+                player.play_with_intro(item["path"], song["_play_url"])
+            else:
+                player.play_song(song["_play_url"])
+            log_listen(conn, song["_qqmusic_title"], song["_qqmusic_artist"],
+                       song.get("_qqmusic_id", ""), LISTEN_ACTION_PLAYED, session_id)
+            outro = song.get("outro_script", "")
+            if outro:
+                path = _tts(outro, config)
+                if path:
+                    player.play_tts(path)
+
+        elif item["type"] == "closing":
+            if item["path"]:
+                player.play_tts(item["path"])
 
 
 @app.command()
