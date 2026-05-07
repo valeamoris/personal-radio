@@ -16,6 +16,10 @@ from personal_radio.memory import (
     save_diary_entry,
 )
 from personal_radio.models import RadioScript, PlayableShow, ResolvedSong
+
+LISTEN_ACTION_PLAYED = "played"
+LISTEN_ACTION_SKIPPED = "skipped"
+LISTEN_ACTION_LIKED = "liked"
 from personal_radio.player import Player
 from personal_radio.qqmusic import search, get_play_url, AuthError, QQMusicError
 from personal_radio.tts import synthesize_to_file, TTSError
@@ -87,7 +91,7 @@ def _resolve_play_urls(
     return playable
 
 
-def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict], closing: str):
+def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict], closing: str, conn, session_id: str):
     """Play the radio show: greeting → songs with intros/outros → closing."""
     path = _tts(greeting, config)
     if path:
@@ -105,6 +109,9 @@ def _run_show(player: Player, config: AppConfig, greeting: str, songs: list[dict
                 player.play_song(song["_play_url"])
         else:
             player.play_song(song["_play_url"])
+
+        log_listen(conn, song["_qqmusic_title"], song["_qqmusic_artist"],
+                   song.get("_qqmusic_id", ""), LISTEN_ACTION_PLAYED, session_id)
 
         outro = song.get("outro_script", "")
         if outro:
@@ -145,10 +152,11 @@ def morning(
     session_id = f"morning-{datetime.now().strftime('%Y%m%d-%H%M')}"
 
     # ── Stage: LLM generation ──
+    init_db()
+    conn = get_conn()
+
     if resume_from not in ("llm", "search", "playurl", "done"):
         print("📻 正在启动个人电台...")
-        init_db()
-        conn = get_conn()
         profile = load_profile(conn)
         recent_listens = get_recent_listens(conn)
 
@@ -289,7 +297,7 @@ def morning(
     player = Player()
     player.start()
 
-    _run_show(player, config, greeting, playable, closing)
+    _run_show(player, config, greeting, playable, closing, conn, session_id)
 
     if conn:
         diary_lines = "\n".join(

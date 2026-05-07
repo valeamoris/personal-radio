@@ -96,6 +96,7 @@ def log_listen(
         (song_title, artist, qqmusic_id, action, session_id),
     )
     conn.commit()
+    logger.debug("listen logged", song=song_title, action=action)
 
 
 def save_diary_entry(conn: sqlite3.Connection, entry: str, session_id: str) -> None:
