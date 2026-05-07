@@ -2,11 +2,12 @@
 import sys
 import threading
 import time
-from pathlib import Path
 
 import structlog
 
 logger = structlog.get_logger()
+
+SEGUE_PRELOAD_S = 0.15
 
 
 class Player:
@@ -25,7 +26,6 @@ class Player:
         self._stdin_thread: threading.Thread | None = None
 
     def start(self):
-        """Start the playback engine and stdin listener."""
         self._stdin_thread = threading.Thread(
             target=self._stdin_listener, daemon=True,
         )
@@ -33,14 +33,12 @@ class Player:
         logger.info("player started")
 
     def stop(self):
-        """Stop playback and clean up."""
         self._stop_event.set()
         self._mpv.stop()
         self._mpv.terminate()
         logger.info("player stopped")
 
     def _stdin_listener(self):
-        """Background thread: listen for skip/like commands on stdin."""
         try:
             while not self._stop_event.is_set():
                 ch = sys.stdin.read(1)
@@ -54,7 +52,6 @@ class Player:
             pass
 
     def play_song(self, url: str) -> None:
-        """Play a song from URL. Blocks until song ends or is skipped."""
         self.skip_event.clear()
         self.like_event.clear()
 
@@ -77,23 +74,19 @@ class Player:
             time.sleep(0.3)
 
     def play_tts(self, filepath: str) -> None:
-        """Play a TTS audio file. Blocks until done."""
         self._mpv.play(filepath)
         self._mpv.wait_for_playback()
         logger.debug("TTS played", path=str(filepath))
 
     def segue(self, tts_path: str, song_url: str) -> None:
-        """Play TTS then crossfade into the song. No silence gap."""
         self._mpv.play(tts_path)
         self._mpv.wait_for_playback()
-        # Preload song with gapless/crossfade to avoid dead air
         self._mpv.volume = 0
         self._mpv.play(song_url)
-        time.sleep(0.15)  # let mpv buffer the first audio frames
+        time.sleep(SEGUE_PRELOAD_S)
         self._mpv.volume = 100
 
     def skip_current(self):
-        """Signal to skip the current song."""
         self.skip_event.set()
 
     @property
