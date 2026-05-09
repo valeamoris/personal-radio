@@ -6,7 +6,8 @@ import structlog
 
 logger = structlog.get_logger()
 
-DB_DIR = Path("data")
+FEELUOWN_HOME = Path.home() / ".FeelUOwn"
+DB_DIR = FEELUOWN_HOME / "data" / "personal_radio"
 DB_PATH = DB_DIR / "radio.db"
 
 SCHEMA = """
