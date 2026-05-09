@@ -9,7 +9,8 @@ import structlog
 
 logger = structlog.get_logger()
 
-TEMP_DIR = Path("data/tts_cache")
+FEELUOWN_HOME = Path.home() / ".FeelUOwn"
+TEMP_DIR = FEELUOWN_HOME / "data" / "personal_radio" / "tts_cache"
 V3_DEFAULT_URL = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
 
 

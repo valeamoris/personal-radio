@@ -1,4 +1,5 @@
 """Tests for Personal Radio FeelUOwn DJ Plugin."""
+import functools
 import sys
 import pytest
 from unittest.mock import patch, MagicMock, PropertyMock
@@ -22,6 +23,13 @@ def _mock_feeluown_imports():
     mock_feeluown.gui.widgets.AIButton = MagicMock()
     mock_feeluown.i18n = MagicMock()
     mock_feeluown.i18n.t = lambda x: x
+    mock_feeluown.library = MagicMock()
+    mock_feeluown.library.models = MagicMock()
+    mock_feeluown.library.excs = MagicMock()
+    mock_feeluown.media = MagicMock()
+    # Create stub classes so TTSProvider can inherit from them
+    mock_feeluown.library.AbstractProvider = type("AbstractProvider", (), {})
+    mock_feeluown.library.ProviderV2 = type("ProviderV2", (), {})
     return mock_feeluown
 
 
@@ -44,6 +52,9 @@ class TestDJPlugin:
         app.config = MagicMock()
         app.hotkey_manager = MagicMock()
         app.hotkey_manager.register = MagicMock()
+        app.ui = MagicMock()
+        app.ui.left_panel = MagicMock()
+        app.ui.left_panel.my_music_con = MagicMock()
         app.mode = 0x0002
         return app
 
@@ -59,6 +70,10 @@ class TestDJPlugin:
         )
         sys.modules["feeluown.gui.widgets"] = mock.gui.widgets
         sys.modules["feeluown.i18n"] = mock.i18n
+        sys.modules["feeluown.library"] = mock.library
+        sys.modules["feeluown.library.models"] = mock.library.models
+        sys.modules["feeluown.library.excs"] = mock.library.excs
+        sys.modules["feeluown.media"] = mock.media
         yield
         for mod in list(sys.modules):
             if mod.startswith("feeluown") or mod == "fuo_personal_radio":
@@ -113,6 +128,42 @@ class TestDJPlugin:
         fuo_personal_radio.disable(mock_app)
         assert fuo_personal_radio._enabled is False
 
+    def test_enable_shows_my_music_con(self, mock_app):
+        """enable() must show the MyMusic sidebar container (hidden by default)."""
+        import fuo_personal_radio
+        fuo_personal_radio.enable(mock_app)
+        mock_app.ui.left_panel.my_music_con.show.assert_called_once()
+
+    def test_disable_hides_my_music_con(self, mock_app):
+        """disable() must hide the MyMusic sidebar container."""
+        import fuo_personal_radio
+        fuo_personal_radio.enable(mock_app)
+        fuo_personal_radio.disable(mock_app)
+        mock_app.ui.left_panel.my_music_con.hide.assert_called_once()
+
+    def test_remove_live_lyric_aio_receiver_for_shutdown(self, mock_app):
+        import fuo_personal_radio
+
+        class _SignalPublisher:
+            def publish(self, name, *args):
+                return name, args
+
+        publisher = _SignalPublisher()
+        receiver = functools.partial(
+            publisher.publish, "live_lyric.sentence_changed"
+        )
+        signal = MagicMock()
+        signal.receivers = {receiver}
+        signal.aioqueued_receiver_ids = {id(receiver)}
+        mock_app.live_lyric = MagicMock()
+        mock_app.live_lyric.sentence_changed = signal
+
+        removed = fuo_personal_radio._remove_live_lyric_aio_receivers(mock_app)
+
+        assert removed == 1
+        assert receiver not in signal.receivers
+        assert id(receiver) not in signal.aioqueued_receiver_ids
+
 
 # ---------------------------------------------------------------------------
 # TestRadioShowPipeline — standalone function checks
@@ -132,6 +183,10 @@ class TestRadioShowPipeline:
         )
         sys.modules["feeluown.gui.widgets"] = mock.gui.widgets
         sys.modules["feeluown.i18n"] = mock.i18n
+        sys.modules["feeluown.library"] = mock.library
+        sys.modules["feeluown.library.models"] = mock.library.models
+        sys.modules["feeluown.library.excs"] = mock.library.excs
+        sys.modules["feeluown.media"] = mock.media
         yield
         for mod in list(sys.modules):
             if mod.startswith("feeluown") or mod == "fuo_personal_radio":

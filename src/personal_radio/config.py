@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 
 logger = structlog.get_logger()
 
-CONFIG_DIR = Path("config")
+FEELUOWN_HOME = Path.home() / ".FeelUOwn"
+CONFIG_DIR = FEELUOWN_HOME / "config"
 EXAMPLE_CONFIG = CONFIG_DIR / "example.yaml"
 REAL_CONFIG = CONFIG_DIR / "config.yaml"
 

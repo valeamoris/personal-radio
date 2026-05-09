@@ -3,7 +3,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-SHOW_DIR = Path("data/shows")
+FEELUOWN_HOME = Path.home() / ".FeelUOwn"
+SHOW_DIR = FEELUOWN_HOME / "data" / "personal_radio" / "shows"
 
 
 class Song(BaseModel):
@@ -68,6 +69,9 @@ class ResolvedSong(BaseModel):
     qqmusic_title: str
     qqmusic_artist: str
     intro_script: str = ""
+    intro_emotion: str = ""
+    intro_emotion_scale: int = 0
+    intro_context_text: str = ""
     outro_script: str = ""
     play_url: str = ""
 
@@ -75,21 +79,17 @@ class ResolvedSong(BaseModel):
 class PlayableShow(BaseModel):
     """Fully resolved show with play URLs. Saved at stage 'done' for instant resume."""
     opening_greeting: str
+    opening_emotion: str = ""
+    opening_emotion_scale: int = 0
+    opening_context_text: str = ""
     songs: list[ResolvedSong]
     closing_words: str
 
     def to_showfile(self) -> Path:
-        SHOW_DIR.mkdir(parents=True, exist_ok=True)
-        path = SHOW_DIR / "latest_show_done.json"
-        path.write_text(self.model_dump_json(indent=2))
-        return path
+        from personal_radio.show_store import ShowStore
+        return ShowStore().save_playable_show(self)
 
     @classmethod
     def from_showfile(cls) -> "PlayableShow | None":
-        path = SHOW_DIR / "latest_show_done.json"
-        if not path.exists():
-            return None
-        try:
-            return cls.model_validate_json(path.read_text())
-        except Exception:
-            return None
+        from personal_radio.show_store import ShowStore
+        return ShowStore().load_playable_show()

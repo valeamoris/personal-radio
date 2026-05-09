@@ -2,8 +2,10 @@
 Place at ~/.fuorc/plugins/fuo_personal_radio.py or symlink.
 """
 import asyncio
+import functools
 import logging
 import sys
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,6 +21,169 @@ logger = logging.getLogger(__name__)
 _RADIO_ITEM_TEXT = "🎙️ 个人电台"
 _enabled = False
 _radio_item = None
+
+# TTS file registry — maps a stable identifier to a local mp3 file path.
+# The TTSProvider looks up song identifiers here when FeelUOwn requests media.
+_TTS_SOURCE = "personal_radio_tts"
+_tts_registry: dict[str, str] = {}
+_tts_provider_registered = False
+_shutdown_fix_callback = None
+
+
+def _is_signal_publisher_receiver_for_live_lyric(receiver) -> bool:
+    if not isinstance(receiver, functools.partial):
+        return False
+    if not receiver.args or receiver.args[0] != "live_lyric.sentence_changed":
+        return False
+    func = receiver.func
+    return (
+        getattr(func, "__name__", "") == "publish"
+        and getattr(func, "__self__", None) is not None
+    )
+
+
+def _remove_live_lyric_aio_receivers(app: "GuiApp") -> int:
+    signal = getattr(getattr(app, "live_lyric", None), "sentence_changed", None)
+    if signal is None:
+        return 0
+
+    removed = 0
+    for receiver_entry in list(getattr(signal, "receivers", ())):
+        if isinstance(receiver_entry, weakref.ReferenceType):
+            receiver = receiver_entry()
+        else:
+            receiver = receiver_entry
+
+        if receiver is None:
+            continue
+        if not _is_signal_publisher_receiver_for_live_lyric(receiver):
+            continue
+
+        signal.receivers.discard(receiver_entry)
+        uid = (id(receiver.__self__), id(receiver.__func__)) if hasattr(
+            receiver, "__func__"
+        ) else id(receiver)
+        signal.aioqueued_receiver_ids.discard(uid)
+        removed += 1
+
+    return removed
+
+
+def _register_shutdown_fix(app: "GuiApp"):
+    global _shutdown_fix_callback
+    if _shutdown_fix_callback is not None:
+        return
+
+    def _on_shutdown(_):
+        removed = _remove_live_lyric_aio_receivers(app)
+        if removed:
+            logger.info(
+                "personal_radio: removed %d live_lyric aio receiver(s) on shutdown",
+                removed,
+            )
+
+    _shutdown_fix_callback = _on_shutdown
+    try:
+        app.about_to_shutdown.connect(_shutdown_fix_callback, weak=False)
+    except Exception:
+        _shutdown_fix_callback = None
+
+
+def _unregister_shutdown_fix(app: "GuiApp"):
+    global _shutdown_fix_callback
+    if _shutdown_fix_callback is None:
+        return
+    try:
+        app.about_to_shutdown.disconnect(_shutdown_fix_callback)
+    except Exception:
+        pass
+    _shutdown_fix_callback = None
+
+
+def _ensure_tts_provider(app: "GuiApp"):
+    """Register the TTS mini-provider if not already registered."""
+    global _tts_provider_registered
+    if _tts_provider_registered:
+        return
+
+    from feeluown.library import AbstractProvider, ProviderV2
+    from feeluown.library.excs import MediaNotFound
+    from feeluown.media import Media, Quality
+
+    class TTSProvider(AbstractProvider, ProviderV2):
+        class meta:
+            identifier = _TTS_SOURCE
+            name = "Personal Radio TTS"
+
+        @property
+        def identifier(self):
+            return _TTS_SOURCE
+
+        @property
+        def name(self):
+            return "Personal Radio TTS"
+
+        def song_list_quality(self, song):
+            return [Quality.Audio.sq]
+
+        def song_get(self, identifier):
+            """Return a SongModel for the given identifier.
+            Required by ProviderV2.model_get → ProviderV2.song_get."""
+            from feeluown.library.models import SongModel, BriefArtistModel
+            return SongModel(
+                identifier=identifier,
+                source=_TTS_SOURCE,
+                title="DJ Voice",
+                artists=[
+                    BriefArtistModel(
+                        identifier="ai_dj",
+                        source=_TTS_SOURCE,
+                        name="AI DJ 老周",
+                    )
+                ],
+                duration=5000,
+            )
+
+        def song_get_media(self, song, quality=None):
+            """Serve TTS file. ProviderV2._select_media calls this internally."""
+            filepath = _tts_registry.get(song.identifier)
+            logger.error(
+                "TTS provider song_get_media: identifier=%s found=%s keys=%s",
+                song.identifier,
+                filepath is not None,
+                list(_tts_registry.keys()),
+            )
+            if filepath:
+                return Media(filepath)
+            raise MediaNotFound
+
+    try:
+        app.library.register(TTSProvider())
+        _tts_provider_registered = True
+        logger.info("personal_radio: TTS provider registered")
+    except Exception:
+        pass
+
+
+def _make_tts_model(tts_path: str, title: str, artist: str = "AI DJ 老周") -> "Any":
+    """Create a BriefSongModel for a TTS segment."""
+    import hashlib
+    from feeluown.library.models import BriefSongModel
+
+    uid = hashlib.md5(tts_path.encode()).hexdigest()[:12]
+    _tts_registry[uid] = tts_path
+    model = BriefSongModel(
+        identifier=uid,
+        source=_TTS_SOURCE,
+        title=title,
+        artists_name=artist,
+        duration_ms="00:05",
+    )
+    logger.error(
+        "TTS registry add: uid=%s path=%s model_identifier=%s",
+        uid, tts_path[:60], model.identifier,
+    )
+    return model
 
 
 def _setup_path() -> Path | None:
@@ -40,6 +205,13 @@ def enable(app: "GuiApp"):
     if _enabled:
         return
 
+    # Clear stale playlist state from previous session — TTS files
+    # are regenerated each run and the registry starts empty.
+    try:
+        app.playlist.clear()
+    except Exception:
+        pass
+
     src = _setup_path()
     if src is None:
         logger.warning(
@@ -51,9 +223,18 @@ def enable(app: "GuiApp"):
     # Import project modules after path setup
     from feeluown.gui.uimodels.my_music import MyMusicUiManager  # noqa: E402
 
+    _ensure_tts_provider(app)
+    _register_shutdown_fix(app)
+
     item = MyMusicUiManager.create_item(_RADIO_ITEM_TEXT)
-    item.clicked.connect(lambda: _on_radio_clicked(app))
+    # Signal.connect uses weak references by default, so lambdas get GC'd.
+    # Use weak=False to keep a strong reference.
+    item.clicked.connect(lambda: _on_radio_clicked(app), weak=False)
     app.mymusic_uimgr.add_item(item)
+
+    # The MyMusic sidebar container is hidden by default in ProviderBar.setup_ui().
+    # Show it so our item is actually visible.
+    app.ui.left_panel.my_music_con.show()
 
     try:
         app.hotkey_manager.register("Ctrl+M", lambda: _on_radio_clicked(app))
@@ -70,6 +251,8 @@ def disable(app: "GuiApp"):
     if not _enabled:
         return
     app.mymusic_uimgr.clear()
+    app.ui.left_panel.my_music_con.hide()
+    _unregister_shutdown_fix(app)
     _radio_item = None
     _enabled = False
     logger.info("personal_radio: DJ plugin disabled")
@@ -124,6 +307,20 @@ def _on_radio_clicked(app: "GuiApp"):
     )
     layout.addWidget(vibe_btn)
 
+    layout.addSpacing(8)
+
+    # Resume button — visible only when a saved show exists
+    from personal_radio.show_store import ShowStore
+    resume_btn = QPushButton("📻 继续上次电台")
+    resume_btn.setMinimumHeight(36)
+    resume_btn.setStyleSheet("font-size: 14px; color: #666;")
+    resume_btn.clicked.connect(lambda: _resume_async(app, page))
+    layout.addWidget(resume_btn)
+
+    if not ShowStore().has_playable_show():
+        resume_btn.setVisible(False)
+        resume_btn.setEnabled(False)
+
     layout.addSpacing(12)
 
     # Status area
@@ -149,6 +346,11 @@ def _radio_vibe_async(app: "GuiApp", vibe: str, page):
     asyncio.ensure_future(_run_vibe(app, vibe, page))
 
 
+def _resume_async(app: "GuiApp", page):
+    """Run resume show in the background."""
+    asyncio.ensure_future(_run_resume(app, page))
+
+
 async def _run_morning(app: "GuiApp", page):
     _set_status(page, "🌅 正在准备你的晨间电台...")
     try:
@@ -168,6 +370,19 @@ async def _run_vibe(app: "GuiApp", vibe: str, page):
     except Exception as e:
         _set_status(page, f"❌ 电台启动失败: {e}")
         logger.exception("radio_vibe failed")
+
+
+async def _run_resume(app: "GuiApp", page):
+    """Resume last saved show."""
+    _set_status(page, "📻 正在恢复上次的电台...")
+    try:
+        await resume_show(app)
+        _set_status(page, "▶️  继续播放！享受你的个人电台 🎶")
+    except FileNotFoundError:
+        _set_status(page, "💡 没有找到上次保存的电台")
+    except Exception as e:
+        _set_status(page, f"❌ 恢复失败: {e}")
+        logger.exception("resume_show failed")
 
 
 def _set_status(page, text: str):
@@ -190,98 +405,240 @@ async def radio_vibe(app: "GuiApp", vibe: str):
     await _radio_show(app, page=None, vibe=vibe)
 
 
-async def _radio_show(app: "GuiApp", page, vibe: str = ""):
-    """Core pipeline: LLM → TTS → QQ Music search → FFmpeg pre-mix → playlist."""
-    from personal_radio.config import AppConfig, TTSOptions
+def _tts_options(emotion: str, emotion_scale: int, context_text: str):
+    from personal_radio.config import TTSOptions
+
+    return TTSOptions(
+        emotion=emotion,
+        emotion_scale=emotion_scale,
+        context_texts=[context_text] if context_text else None,
+    )
+
+
+def _synthesize_speech(text: str, tts_cfg, opts, label: str):
+    if not text:
+        return None
+
+    from personal_radio import tts
+
+    try:
+        return tts.synthesize_to_file(
+            text,
+            tts_cfg.app_id,
+            tts_cfg.access_token,
+            tts_cfg.voice_type,
+            tts_cfg.base_url,
+            tts_cfg.resource_id,
+            opts,
+        )
+    except Exception as e:
+        logger.warning("TTS %s failed: %s", label, e)
+        return None
+
+
+async def _synthesize_saved_greeting(saved, tts_cfg):
+    opts = _tts_options(
+        saved.opening_emotion,
+        saved.opening_emotion_scale,
+        saved.opening_context_text,
+    )
+    return await asyncio.to_thread(
+        _synthesize_speech, saved.opening_greeting, tts_cfg, opts, "greeting"
+    )
+
+
+async def _synthesize_saved_intro(song, tts_cfg):
+    opts = _tts_options(
+        song.intro_emotion,
+        song.intro_emotion_scale,
+        song.intro_context_text,
+    )
+    return await asyncio.to_thread(
+        _synthesize_speech, song.intro_script, tts_cfg, opts, "intro"
+    )
+
+
+def _make_saved_qqmusic_model(song):
+    from feeluown.library.models import BriefSongModel
+
+    return BriefSongModel(
+        identifier=song.qqmusic_id,
+        source="qqmusic",
+        title=song.qqmusic_title or song.title,
+        artists_name=song.qqmusic_artist or song.artist,
+    )
+
+
+async def _playlist_models_from_saved_show(saved, tts_cfg) -> list:
+    song_models: list = []
+
+    greet_path = await _synthesize_saved_greeting(saved, tts_cfg)
+    if greet_path:
+        song_models.append(_make_tts_model(str(greet_path), "🎙️ 开场问候"))
+
+    for song in saved.songs:
+        intro_path = None
+        if song.intro_script:
+            intro_path = await _synthesize_saved_intro(song, tts_cfg)
+        if intro_path:
+            song_models.append(
+                _make_tts_model(str(intro_path), f"🎙️ {song.title}介绍")
+            )
+        song_models.append(_make_saved_qqmusic_model(song))
+
+    return song_models
+
+
+async def resume_show(app: "GuiApp", show_store=None):
+    """Resume the last saved show without re-running QQ Music search."""
+    from personal_radio.config import AppConfig
+    from personal_radio.show_store import ShowStore
+
+    store = show_store or ShowStore()
+    saved = store.load_playable_show()
+    if saved is None:
+        raise FileNotFoundError("No saved show found")
+
+    config = AppConfig.load()
+    song_models = await _playlist_models_from_saved_show(saved, config.tts)
+
+    app.playlist.set_models(song_models, next_=True)
+
+
+def _save_resolved_show(show_store, script, resolved: list):
+    if not resolved:
+        return None
+
+    from personal_radio.show_store import build_playable_show
+
+    show = build_playable_show(script, resolved)
+    return show_store.save_playable_show(show)
+
+
+async def _radio_show(app: "GuiApp", page, vibe: str = "", show_store=None):
+    """Core pipeline: LLM → TTS → QQ Music search → FFmpeg pre-mix → playlist.
+
+    All blocking IO (LLM streaming, TTS HTTP, FFmpeg subprocess) runs via
+    asyncio.to_thread() so the Qt main thread stays responsive.
+    """
+    import asyncio as _asyncio
+    from personal_radio.config import AppConfig
     from personal_radio.dj import generate_script_streaming, GENERATOR_DONE
     from personal_radio.models import RadioScript
     from personal_radio.memory import get_conn, load_profile, get_recent_listens
-    from personal_radio.mixer import pre_mix_tts_and_song, FFmpegNotFound
-    from personal_radio.tts import synthesize_to_file
+    from personal_radio.show_store import ShowStore
 
     config = AppConfig.load()
     conn = get_conn()
+    store = show_store or ShowStore()
 
     # 1. Load listener context
     _set_status(page, "📖 正在了解你的音乐品味...")
     profile = load_profile(conn)
     listens = get_recent_listens(conn)
 
-    # 2. Generate DJ script via LLM
+    # 2. Generate DJ script via LLM — offload blocking HTTP stream to thread
     _set_status(page, "🤔 老周正在为你设计今天的节目...")
-    client = None  # uses default from config
-    stream = generate_script_streaming(config, profile, listens, vibe, client=client)
 
-    # Consume streaming tokens (display in status for feedback)
-    full_text = ""
-    for chunk in stream:
-        if chunk is GENERATOR_DONE:
-            break
-        full_text += chunk
-        _set_status(page, f"🤔 老周正在构思... {min(len(full_text), 60)}")
+    def _run_llm():
+        stream = generate_script_streaming(config, profile, listens, vibe, client=None)
+        full_text = ""
+        for chunk in stream:
+            if chunk is GENERATOR_DONE:
+                break
+            full_text += chunk
+        script_data = next(stream)
+        return full_text, script_data
 
-    script_data = next(stream)
+    full_text, script_data = await _asyncio.to_thread(_run_llm)
+    logger.info(f"llm 返回结果{script_data}")
+    _set_status(page, f"🤔 老周构思完成 ({len(full_text)} 字)")
     script = RadioScript.from_llm_json(script_data)
-
     _set_status(page, f"✅ 节目已生成 — {len(script.songs)} 首歌，正在准备播放...")
 
-    # 3. Pre-generate all TTS
-    tts_queue = []  # list of (tts_path, song_dict)
-    tts_cfg = config.tts
-    opts_greeting = TTSOptions(
-        emotion=script.opening_emotion,
-        emotion_scale=script.opening_emotion_scale,
-        context_texts=(
-            [script.opening_context_text]
-            if script.opening_context_text else None
-        ),
-    )
+    # 3. Build playlist (TTS → search → pre-mix)
+    resolved = await _build_playlist_from_script(app, page, script, config.tts)
 
+    # 4. Save PlayableShow for resume-after-restart (only if we have songs)
     try:
-        greeting_path = synthesize_to_file(
-            script.opening_greeting,
-            tts_cfg.app_id, tts_cfg.access_token, tts_cfg.voice_type,
-            tts_cfg.base_url, tts_cfg.resource_id, opts_greeting,
-        )
+        _save_resolved_show(store, script, resolved)
+    except Exception:
+        logger.warning("Failed to save PlayableShow", exc_info=True)
+
+    # 5. Playback already started by set_models(next_=True) in pipeline
+    _set_status(page, "▶️  开始播放！享受你的个人电台 🎶")
+
+    conn.close()
+
+
+async def _build_playlist_from_script(
+    app: "GuiApp", page, script, tts_cfg
+) -> list:
+    """Build playlist from a RadioScript: TTS synthesis → QQ Music search → pre-mix.
+
+    Offloads blocking IO via asyncio.to_thread so the Qt main thread stays responsive.
+    Returns a list of ResolvedSong for persistence.
+    """
+    import asyncio as _asyncio
+    from personal_radio.mixer import pre_mix_tts_and_song, FFmpegNotFound
+    from personal_radio.models import ResolvedSong
+
+    resolved: list = []
+
+    # 3a. Pre-generate all TTS — offload blocking HTTP calls to threads
+    tts_queue: list = []
+
+    greeting_opts = _tts_options(
+        script.opening_emotion,
+        script.opening_emotion_scale,
+        script.opening_context_text,
+    )
+    greeting_path = await _asyncio.to_thread(
+        _synthesize_speech,
+        script.opening_greeting,
+        tts_cfg,
+        greeting_opts,
+        "greeting",
+    )
+    if greeting_path:
         tts_queue.append(("greeting", greeting_path, None))
-    except Exception as e:
-        logger.warning("TTS greeting failed: %s", e)
 
     for song in script.songs:
-        opts = TTSOptions(
-            emotion=song.intro_emotion,
-            emotion_scale=song.intro_emotion_scale,
-            context_texts=(
-                [song.intro_context_text]
-                if song.intro_context_text else None
-            ),
+        intro_opts = _tts_options(
+            song.intro_emotion,
+            song.intro_emotion_scale,
+            song.intro_context_text,
         )
-        try:
-            path = synthesize_to_file(
-                song.intro_script,
-                tts_cfg.app_id, tts_cfg.access_token, tts_cfg.voice_type,
-                tts_cfg.base_url, tts_cfg.resource_id, opts,
-            )
-            tts_queue.append(("song", path, song))
-        except Exception as e:
-            logger.warning("TTS failed for %s: %s", song.title, e)
-            tts_queue.append(("song", None, song))
+        path = await _asyncio.to_thread(
+            _synthesize_speech,
+            song.intro_script,
+            tts_cfg,
+            intro_opts,
+            song.title,
+        )
+        tts_queue.append(("song", path, song))
 
     _set_status(page, f"🎤 TTS 生成完成 ({len(tts_queue)} 段)，正在搜索歌曲...")
 
-    # 4. Search QQ Music + pre-mix + add to playlist
-    app.playlist.clear()
+    # 3b. Search QQ Music + pre-mix → build interleaved playlist
+    song_models: list = []
     pre_mix_available = True
+
+    # Add greeting TTS model at the start
+    for kind, tts_path, _song in tts_queue:
+        if kind == "greeting":
+            _set_status(page, "🔊 添加开场问候...")
+            song_models.append(_make_tts_model(
+                str(tts_path), "🎙️ 开场问候"
+            ))
+            break
 
     for i, (kind, tts_path, song) in enumerate(tts_queue):
         if kind == "greeting":
-            _set_status(page, "🔊 添加开场问候...")
-            app.playlist.add(str(tts_path))
             continue
 
         _set_status(page, f"🔍 正在搜索: {song.title} - {song.artist} ({i + 1}/{len(tts_queue)})")
 
-        # Search QQ Music
         results = []
         try:
             async for result in app.library.a_search(
@@ -301,38 +658,76 @@ async def _radio_show(app: "GuiApp", page, vibe: str = ""):
 
         best = results[0]
 
-        # Get media URL
+        play_url = ""
         try:
-            media, _ = app.library.get("qqmusic").song_select_media(best)
+            media, _ = await _asyncio.to_thread(
+                app.library.get("qqmusic").song_select_media, best
+            )
+            play_url = media.url
         except Exception:
             _set_status(page, f"⚠️ 无法获取播放链接: {song.title} — 跳过")
             continue
 
         if tts_path and pre_mix_available:
             try:
-                pre_mix = pre_mix_tts_and_song(tts_path, media.url)
-                app.playlist.add(str(pre_mix))
-                app.playlist.add(best)
+                pre_mix = await _asyncio.to_thread(
+                    pre_mix_tts_and_song, tts_path, play_url
+                )
+                # Insert pre-mixed TTS+music intro before the song
+                song_models.append(_make_tts_model(
+                    str(pre_mix), f"🎙️ {song.title}",
+                ))
+                song_models.append(best)
             except FFmpegNotFound:
                 _set_status(page, "💡 ffmpeg 未安装，直接播放")
                 pre_mix_available = False
-                app.playlist.add(str(tts_path))
-                app.playlist.add(best)
+                song_models.append(_make_tts_model(
+                    str(tts_path), f"🎙️ {song.title}介绍",
+                ))
+                song_models.append(best)
             except Exception as e:
                 logger.warning("pre-mix failed: %s", e)
-                app.playlist.add(str(tts_path))
-                app.playlist.add(best)
+                song_models.append(_make_tts_model(
+                    str(tts_path), f"🎙️ {song.title}介绍",
+                ))
+                song_models.append(best)
         elif tts_path:
-            app.playlist.add(str(tts_path))
-            app.playlist.add(best)
+            song_models.append(_make_tts_model(
+                str(tts_path), f"🎙️ {song.title}介绍",
+            ))
+            song_models.append(best)
         else:
-            app.playlist.add(best)
+            song_models.append(best)
 
-    # 5. Start playback
-    _set_status(page, "▶️  开始播放！享受你的个人电台 🎶")
-    try:
-        app.playlist.play()
-    except Exception:
-        pass
+        qq_artist = getattr(best, "artists_name", [song.artist])
+        if isinstance(qq_artist, list) and len(qq_artist) > 0:
+            qq_artist = qq_artist[0]
+        else:
+            qq_artist = song.artist
 
-    conn.close()
+        resolved.append(ResolvedSong(
+            title=song.title,
+            artist=song.artist,
+            qqmusic_id=getattr(best, "mid", ""),
+            qqmusic_title=getattr(best, "title", song.title),
+            qqmusic_artist=qq_artist,
+            intro_script=song.intro_script,
+            intro_emotion=song.intro_emotion,
+            intro_emotion_scale=song.intro_emotion_scale,
+            intro_context_text=song.intro_context_text,
+            outro_script=song.outro_script,
+            play_url=play_url,
+        ))
+
+    logger.error("TTS registry BEFORE set_models: keys=%s", list(_tts_registry.keys()))
+    for m in song_models:
+        logger.error(
+            "Playlist model: source=%s identifier=%s title=%s",
+            getattr(m, "source", "?"),
+            getattr(m, "identifier", "?"),
+            getattr(m, "title", "?"),
+        )
+    # Populate the FeelUOwn playlist and start playback
+    app.playlist.set_models(song_models, next_=True)
+
+    return resolved
