@@ -24,4 +24,6 @@
 
 ## Bed Music 回退方案
 
-- [ ] **FFmpeg 预混音 Fallback** — 如双 mpv 实例在 macOS 上产生音频冲突（CoreAudio 独占），改用 FFmpeg 将 TTS 和歌曲前段混合成一个文件，单 mpv 实例播放。需要 `shutil.which("ffmpeg")` 检查依赖。
+## Completed
+
+- [x] **FFmpeg 预混音 Fallback** — 如双 mpv 实例在 macOS 上产生音频冲突（CoreAudio 独占），改用 FFmpeg 将 TTS 和歌曲前段混合成一个文件，单 mpv 实例播放。需要 `shutil.which("ffmpeg")` 检查依赖。 **Completed:** v0.1.0.0 (2026-05-09)
